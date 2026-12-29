@@ -804,8 +804,10 @@ impl Studio {
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
             set.options.extend(near.into_iter().take(12).map(|n| n.1.clone()));
         }
-        // (The picture's own banner blends best, so it is what is shown first.)
-        Set { banner: None, chosen: true, ..set }
+        // A distinct banner leads: the set's own show, else the nearest match found;
+        // the banner made of the picture waits as a fallback you can cycle to.
+        let banner = set.banner.clone().or_else(|| set.options.first().cloned());
+        Set { banner, chosen: true, ..set }
     }
 
     /// The pictures that are needed whatever is in sight: all of a list that is
@@ -841,8 +843,14 @@ impl Studio {
     /// best. Until there is one, one is made of the picture.
     fn complete(&self) -> Option<Set> {
         let mine = self.mine.as_ref()?;
-        let options: Vec<Pic> = self.found.iter().filter(|s| self.settled && s.avatar.is_none()).filter_map(|s| s.banner.clone()).take(12).collect();
-        Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), avatar: None, chosen: true, banner: None, options })
+        let sense = mine.sense.as_ref();
+        let mut options: Vec<Pic> = self.found.iter().filter(|s| self.settled && s.avatar.is_none()).filter_map(|s| s.banner.clone()).collect();
+        // The banner that best matches your picture (in colour and in what it is of) leads.
+        let score = |p: &Pic| self.colours(p).map_or(f64::MAX, |c| crate::palette::apart(mine.colours, c) + self.unlike(sense, p));
+        options.sort_by(|a, b| score(a).total_cmp(&score(b)));
+        options.truncate(12);
+        let banner = options.first().cloned();
+        Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), avatar: None, chosen: true, banner, options })
     }
 
     /// A picture of yours: it is looked at first, if it can be, then a set is
@@ -1395,17 +1403,18 @@ fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set, wanted: &mut Vec<Str
     p.rect_filled(rect, 12.0, dark.lerp_to_gamma(main, if r.hovered() { 0.34 } else { 0.22 }));
     let top = rect.with_max_y(rect.top() + 78.0);
     let corners = egui::Rounding { nw: 12.0, ne: 12.0, sw: 0.0, se: 0.0 };
-    // The banner is always made of the avatar (yours, in a set without one), so
-    // it is never a stranger pasted on top; a banner-only set shows its picture.
+    // A distinct banner that goes with the avatar (its show, or the nearest match)
+    // is shown and cropped wide; only a set with none falls back to a banner made
+    // of the avatar, so it is never a stranger pasted on, nor the same picture twice.
     let made = match avatar {
         Some(Shown::Here { made, .. }) => Some((made.id(), [340, 120])),
         _ => mine.map(|m| (m.made.id(), [340, 120])),
     };
-    match made {
-        Some((id, size)) => cover(ui, top, corners, id, size, false),
-        None => match banner {
-            Some(Shown::Here { texture, size, .. }) => cover(ui, top, corners, texture.id(), *size, false),
-            _ => drop(p.rect_filled(top, corners, main.gamma_multiply(0.8))),
+    match banner {
+        Some(Shown::Here { texture, size, .. }) => cover(ui, top, corners, texture.id(), *size, false),
+        _ => match made {
+            Some((id, size)) => cover(ui, top, corners, id, size, false),
+            None => drop(p.rect_filled(top, corners, main.gamma_multiply(0.8))),
         },
     }
     let av = Rect::from_center_size(pos2(rect.left() + 46.0, top.bottom()), vec2(64.0, 64.0));
@@ -1459,8 +1468,9 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
     // (Yours, in a set without one.)
     let mine = studio.mine.as_ref().filter(|_| set.avatar.is_none()).map(|m| (m.texture.id(), m.size, m.made.id()));
     let avatar: Option<Held> = here(&set.avatar).or(mine);
-    // The made-of-avatar banner is shown unless another was picked by hand.
-    let banner = set.banner.as_ref().filter(|_| set.chosen).and_then(|_| here(&set.banner)).map(|b| (b.0, b.1)).or(avatar.map(|a| (a.2, [340, 120])));
+    // The distinct banner that goes with the picture is shown; a set with none
+    // falls back to one made of the avatar.
+    let banner = here(&set.banner).map(|b| (b.0, b.1)).or(avatar.map(|a| (a.2, [340, 120])));
     let colours = studio.set_colours(set);
     let palette = colours.unwrap_or([[16, 17, 24], [60, 64, 90], [90, 96, 130], [225, 228, 238]]);
     let mood = model::moods_for(palette[1])[0].0;
