@@ -255,6 +255,8 @@ struct Lights {
     window: u64,
     pointer: Pos2,
     strength: f32,
+    /// How fast it goes, in thousands of points a second.
+    drift: egui::Vec2,
     level: f32,
     /// The last click that threw pieces: its window, where, and seconds since.
     burst: Option<(u64, Pos2, f32)>,
@@ -266,7 +268,7 @@ const KINDS: usize = 57;
 /// How long, in seconds, thrown pieces fly.
 const BURST: f32 = 1.3;
 
-static LIGHTS: Mutex<Lights> = Mutex::new(Lights { air: Air { pointer: None, rate: 0.0, listening: false }, time: 0.0, at: None, drawn: Vec::new(), window: 0, pointer: Pos2::ZERO, strength: 0.0, level: 0.0, burst: None });
+static LIGHTS: Mutex<Lights> = Mutex::new(Lights { air: Air { pointer: None, rate: 0.0, listening: false }, time: 0.0, at: None, drawn: Vec::new(), window: 0, pointer: Pos2::ZERO, strength: 0.0, drift: egui::Vec2::ZERO, level: 0.0, burst: None });
 
 fn lights() -> MutexGuard<'static, Lights> {
     LIGHTS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -306,10 +308,15 @@ impl Lights {
                 if self.strength < 0.02 || self.window != window {
                     (self.pointer, self.window) = (at, window);
                 }
-                self.pointer += (at - self.pointer) * ease(22.0);
+                let went = (at - self.pointer) * ease(22.0);
+                self.pointer += went;
+                self.drift += (went / dt.max(0.004) / 1000.0 - self.drift) * ease(10.0);
                 self.strength += (1.0 - self.strength) * ease(9.0);
             }
-            None => self.strength -= self.strength * ease(6.0),
+            None => {
+                self.strength -= self.strength * ease(6.0);
+                self.drift -= self.drift * ease(6.0);
+            }
         }
         let level = if self.air.listening { ((voice::call_input_level_db() + 60.0) / 45.0).clamp(0.0, 1.0) } else { 0.0 };
         self.level += (level - self.level) * ease(if level > self.level { 30.0 } else { 8.0 });
@@ -406,7 +413,7 @@ impl Program {
         if !gl.get_program_link_status(program) {
             return Err(format!("the shaders didn't link: {}", gl.get_program_info_log(program)));
         }
-        const NAMES: [&str; 25] = ["u_show", "u_own", "u_owns", "u_burst", "u_more", "u_way", "u_count", "u_kinds", "u_clip", "u_alpha", "u_color", "u_quad", "u_size", "u_back", "u_texel", "u_time", "u_colors", "u_scene", "u_ppp", "u_radius", "u_pointer", "u_level", "u_scale", "u_levels", "u"];
+        const NAMES: [&str; 26] = ["u_alive", "u_show", "u_own", "u_owns", "u_burst", "u_more", "u_way", "u_count", "u_kinds", "u_clip", "u_alpha", "u_color", "u_quad", "u_size", "u_back", "u_texel", "u_time", "u_colors", "u_scene", "u_ppp", "u_radius", "u_pointer", "u_level", "u_scale", "u_levels", "u"];
         let uniforms = NAMES.into_iter().filter_map(|n| Some((n, gl.get_uniform_location(program, n)?))).collect();
         Ok(Self { program, uniforms })
     }
@@ -481,6 +488,7 @@ impl Gpu {
                     gl.uniform_4_f32(p.at("u_burst"), at.x * ppp, at.y * ppp, age / BURST, f32::from(u8::from(f.rise)));
                     gl.uniform_3_f32(p.at("u_pointer"), l.pointer.x * ppp, l.pointer.y * ppp, strength * f.push);
                     gl.uniform_3_f32(p.at("u_more"), ppp, f.gusts, f.depth);
+                    gl.uniform_3_f32(p.at("u_alive"), l.drift.x, l.drift.y, if f.flight == Flight::Fall { l.level } else { 0.0 });
                 }
                 let mut kinds: Vec<i32> = (0..64).filter(|i| f.kinds >> i & 1 == 1).collect();
                 // (As many of each picture as of each shape.)

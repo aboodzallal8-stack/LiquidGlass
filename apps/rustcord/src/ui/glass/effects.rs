@@ -1,0 +1,201 @@
+//! Discord's own effects on yourself, for your eyes only: the frame around your
+//! picture, the effect over your profile and the plate behind your name. They
+//! are what its shop has now, drawn as RustCord draws those of people who bought
+//! them. Nothing is sent to Discord: others see you as before, until you get the
+//! thing itself in the shop.
+
+use super::model::Effects;
+use crate::app::RustCord;
+use crate::i18n::tr;
+use crate::style::{medium, Theme};
+use crate::ui::button::{Button, Size};
+use crate::ui::settings::note;
+use discord::commerce::{Shop, ShopProduct};
+use discord::looks::Worn;
+use discord::model::{AvatarDecoration, Collectibles, Id as Sku, Nameplate, User};
+use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Rect, RichText, Sense, Stroke, Ui};
+use std::collections::HashSet;
+
+/// As the shop counts them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Kind {
+    #[default]
+    Decoration = 0,
+    Effect = 1,
+    Plate = 2,
+}
+
+const KINDS: [(Kind, &str); 3] = [(Kind::Decoration, "Around my picture"), (Kind::Effect, "Over my profile"), (Kind::Plate, "Behind my name")];
+
+struct Thing<'a> {
+    sku: Sku,
+    name: &'a str,
+    asset: &'a str,
+    palette: &'a str,
+    picture: Option<&'a str>,
+}
+
+/// The shop's things of one kind, each once: in bundles and other colours too.
+fn things(shop: &Shop, kind: Kind) -> Vec<Thing<'_>> {
+    fn add<'a>(p: &'a ShopProduct, kind: Kind, seen: &mut HashSet<Sku>, out: &mut Vec<Thing<'a>>) {
+        for i in p.items.iter().filter(|i| i.kind == kind as u8) {
+            let asset = i.asset.as_deref().unwrap_or_default();
+            if (kind == Kind::Effect || !asset.is_empty()) && i.sku_id.0 != 0 && seen.insert(i.sku_id) {
+                out.push(Thing { sku: i.sku_id, name: &p.name, asset, palette: i.palette.as_deref().unwrap_or_default(), picture: i.thumbnail.as_deref() });
+            }
+        }
+        p.variants.iter().for_each(|v| add(v, kind, seen, out));
+    }
+    let (mut seen, mut out) = (HashSet::new(), Vec::new());
+    shop.categories.iter().flat_map(|c| &c.products).for_each(|p| add(p, kind, &mut seen, &mut out));
+    out
+}
+
+fn on(e: &Effects, kind: Kind, thing: &Thing) -> bool {
+    match kind {
+        Kind::Decoration => e.decoration == thing.asset,
+        Kind::Effect => e.effect == thing.sku.0,
+        Kind::Plate => e.plate == thing.asset,
+    }
+}
+
+fn put(e: &mut Effects, kind: Kind, thing: Option<&Thing>) {
+    let text = |f: fn(&Thing) -> String| thing.map(f).unwrap_or_default();
+    match kind {
+        Kind::Decoration => e.decoration = text(|t| t.asset.to_owned()),
+        Kind::Effect => e.effect = thing.map_or(0, |t| t.sku.0),
+        Kind::Plate => (e.plate, e.palette) = (text(|t| t.asset.to_owned()), text(|t| t.palette.to_owned())),
+    }
+}
+
+impl RustCord {
+    /// What was picked, on you wherever you are drawn.
+    pub(super) fn wear_effects(&self) {
+        let e = &self.glass.look.profile.effects;
+        let worn = if super::active() { Worn { decoration: e.decoration.clone(), plate: e.plate.clone(), palette: e.palette.clone(), effect: Sku(e.effect) } } else { Worn::default() };
+        discord::looks::wear(self.store.me_id().unwrap_or_default(), &worn);
+    }
+}
+
+/// Whether something was put on or off, and whether the shop is to be asked for.
+pub(super) fn page(ui: &mut Ui, t: &Theme, e: &mut Effects, shop: &Option<Result<Shop, String>>, me: Option<&User>) -> (bool, bool) {
+    let before = e.clone();
+    super::control::subheading(ui, t, "Discord's effects on me");
+    note(ui, t, "Try on what Discord's shop has. Only you see it, on this computer: others see you as before.");
+    ui.add_space(6.0);
+    let id = egui::Id::new("glass_effects_kind");
+    let mut kind = ui.data(|d| d.get_temp::<u8>(id)).map_or(Kind::default(), |k| KINDS[usize::from(k) % KINDS.len()].0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (one, name) in KINDS {
+            let b = if one == kind { Button::primary(name) } else { Button::secondary(name) };
+            if b.size(Size::Sm).show(ui, t).clicked() {
+                kind = one;
+                ui.data_mut(|d| d.insert_temp(id, one as u8));
+            }
+        }
+        let any = match kind {
+            Kind::Decoration => !e.decoration.is_empty(),
+            Kind::Effect => e.effect != 0,
+            Kind::Plate => !e.plate.is_empty(),
+        };
+        if Button::secondary("Take it off").size(Size::Sm).enabled(any).show(ui, t).clicked() {
+            put(e, kind, None);
+        }
+    });
+    ui.add_space(8.0);
+    match shop {
+        Some(Ok(shop)) => grid(ui, t, e, kind, &things(shop, kind), me),
+        Some(Err(why)) => drop(ui.label(RichText::new(tr(why)).size(12.5).color(t.danger))),
+        None => note(ui, t, "Getting Discord's shop…"),
+    }
+    ui.add_space(8.0);
+    (*e != before, !matches!(shop, Some(Ok(_))))
+}
+
+fn grid(ui: &mut Ui, t: &Theme, e: &mut Effects, kind: Kind, all: &[Thing], me: Option<&User>) {
+    if all.is_empty() {
+        return note(ui, t, "The shop has none of these now.");
+    }
+    let size = match kind {
+        Kind::Decoration => vec2(96.0, 104.0),
+        Kind::Effect => vec2(112.0, 168.0),
+        Kind::Plate => vec2(214.0, 62.0),
+    };
+    egui::ScrollArea::vertical().id_salt(("glass_effects", kind as u8)).max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for thing in all {
+                let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let worn = on(e, kind, thing);
+                ui.painter().rect_filled(rect, 10.0, if worn || r.hovered() { t.bg_selected } else { t.bg_hover });
+                let inside = rect.shrink(6.0).with_max_y(rect.bottom() - 22.0);
+                match kind {
+                    Kind::Decoration => {
+                        // (Someone without an id: nothing put on here is on them.)
+                        let model = User { avatar_decoration_data: Some(AvatarDecoration { asset: thing.asset.into(), sku_id: None }), ..User::default() };
+                        let round = Rect::from_center_size(inside.center(), vec2(54.0, 54.0));
+                        if let Some(me) = me {
+                            egui::Image::new(me.avatar_or_default(80)).rounding(27.0).paint_at(ui, round);
+                        }
+                        if let Some(uri) = crate::ui::decoration_uri(&model, r.hovered()) {
+                            egui::Image::new(uri).paint_at(ui, round.expand(54.0 * 0.1));
+                        }
+                    }
+                    Kind::Effect => {
+                        if let Some(uri) = thing.picture.filter(|p| p.starts_with("https://")) {
+                            crate::ui::paint_contained(ui, inside, egui::Image::new(uri));
+                        }
+                    }
+                    Kind::Plate => {
+                        let plate = Nameplate { asset: thing.asset.into(), palette: Some(thing.palette.into()), label: None, sku_id: None };
+                        let model = User { collectibles: Some(Box::new(Collectibles { nameplate: Some(plate) })), ..User::default() };
+                        crate::ui::paint_nameplate(ui, inside, 8.0, &model, crate::ui::Plate::MemberList, r.hovered(), worn, None);
+                        let name = me.map_or("", |m| m.display_name());
+                        ui.painter_at(inside).text(inside.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, medium(14.0), t.header_primary);
+                    }
+                }
+                let mut job = egui::text::LayoutJob::simple_singleline(thing.name.to_owned(), FontId::proportional(11.5), t.text_normal);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 10.0);
+                let g = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.bottom() - 18.0), g, t.text_normal);
+                if worn {
+                    ui.painter().rect_stroke(rect, 10.0, Stroke::new(2.0_f32, t.accent));
+                }
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, worn, thing.name));
+                if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(thing.name).clicked() {
+                    put(e, kind, Some(thing).filter(|_| !worn));
+                }
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_shops_things_are_found_once_each_and_go_on_and_off() {
+        let shop: Shop = serde_json::from_value(json!({ "categories": [
+            { "products": [{ "name": "Fox", "type": 0, "items": [{ "type": 0, "sku_id": "5", "asset": "a_fox" }] }] },
+            { "products": [{ "name": "All of it", "type": 1000, "items": [{ "type": 0, "sku_id": "5", "asset": "a_fox" }, { "type": 1, "sku_id": "6", "thumbnailPreviewSrc": "https://x" }, { "type": 0, "sku_id": "9" }],
+                "variants": [{ "name": "Blue", "items": [{ "type": 2, "sku_id": "7", "asset": "nameplates/a/", "palette": "sky" }] }] }] },
+        ] })).unwrap();
+        let of = |k| things(&shop, k).iter().map(|t| t.sku.0).collect::<Vec<_>>();
+        assert_eq!((of(Kind::Decoration), of(Kind::Effect), of(Kind::Plate)), (vec![5], vec![6], vec![7]));
+        let mut e = Effects::default();
+        for kind in [Kind::Decoration, Kind::Effect, Kind::Plate] {
+            let all = things(&shop, kind);
+            put(&mut e, kind, all.first());
+            assert!(on(&e, kind, &all[0]));
+        }
+        assert_eq!((e.decoration.as_str(), e.effect, e.plate.as_str(), e.palette.as_str()), ("a_fox", 6, "nameplates/a/", "sky"));
+        put(&mut e, Kind::Plate, None);
+        assert!(e.plate.is_empty() && e.palette.is_empty() && e.effect == 6);
+    }
+}

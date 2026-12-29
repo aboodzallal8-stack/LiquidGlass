@@ -1,6 +1,7 @@
 //! What LiquidGlass asks of the network, away from the interface: searches of
 //! public picture services, and the pictures themselves.
 
+use super::eyes::{self, Gist};
 use crate::backend::{Emitter, Event};
 use eframe::egui;
 use serde_json::Value;
@@ -29,6 +30,12 @@ pub enum Job {
     Whole(String),
     /// The picture behind a link: it itself, or the one its page shows for itself.
     Link(String),
+    /// What a picture of yours (a small JPEG) is of.
+    Look(std::sync::Arc<[u8]>),
+    /// The model that sees that (see `eyes.rs`).
+    Model,
+    /// All pictures in a folder of this computer.
+    Folder(std::path::PathBuf),
     /// LiquidGlass's own updates (see `updates.rs`).
     Update(super::updates::Step),
 }
@@ -45,8 +52,18 @@ pub enum Answer {
     Asked { tag: String, result: Result<Value, String> },
     Thumb { url: String, result: Result<Thumb, String> },
     Whole { url: String, result: Result<Vec<u8>, String> },
+    /// What the picture at `url` is of, a moment after [`Answer::Thumb`].
+    Seen { url: String, sense: Option<Gist> },
+    Look(Option<Gist>),
+    /// How much of it is here, or that it is.
+    Model(Result<f32, String>),
+    /// Some more of a folder's pictures, and how many it has in all.
+    Folder { of: std::path::PathBuf, all: usize, more: Vec<(String, Gist)>, done: bool },
     Update(super::updates::News),
 }
+
+/// The address of a file here, in a [`super::studio::Pic`].
+pub const LOCAL: &str = "file://";
 
 /// `url`, or where a test has the same instead.
 fn at(url: &str) -> String {
@@ -130,18 +147,60 @@ async fn linked(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> 
     read(get(client, &super::pins::picture(&picture).unwrap_or(picture)), MOST_PICTURE, |_| {}).await
 }
 
+/// A picture on the web, or one of this computer's.
+async fn picture(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let Some(path) = url.strip_prefix(LOCAL).map(std::path::PathBuf::from) else { return read(get(client, url), MOST_PICTURE, |_| {}).await };
+    tokio::task::spawn_blocking(move || eyes::read_picture(&path)).await.unwrap_or_else(|e| Err(e.to_string()))
+}
+
+/// What a picture is of, if the model is here. (Each takes a whole core for
+/// a quarter of a second, so others are left for everything else.)
+async fn seen(rgb: image::RgbImage) -> Option<Gist> {
+    static FEW: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(eyes::cores()));
+    if !eyes::here() {
+        return None;
+    }
+    let _one = FEW.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || eyes::look(&rgb)).await.ok().flatten()
+}
+
 pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
     tokio::spawn(async move {
         let answer = match job {
             Job::Ask { tag, url, body } => Answer::Asked { result: ask(&client, &url, body).await, tag },
             Job::Thumb(url) => {
-                let result = match read(get(&client, &url), MOST_PICTURE, |_| {}).await {
+                let result = match picture(&client, &url).await {
                     Ok(bytes) => tokio::task::spawn_blocking(move || thumb(&bytes)).await.unwrap_or_else(|e| Err(e.to_string())),
                     Err(e) => Err(e),
                 };
-                Answer::Thumb { url, result }
+                let rgb = result.as_ref().ok().and_then(|t| image::RgbImage::from_raw(t.pixels.size[0] as u32, t.pixels.size[1] as u32, t.pixels.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect()));
+                em.emit(Event::Glass(Box::new(Answer::Thumb { url: url.clone(), result })));
+                let Some(rgb) = rgb else { return };
+                Answer::Seen { sense: seen(rgb).await, url }
             }
-            Job::Whole(url) => Answer::Whole { result: read(get(&client, &url), MOST_PICTURE, |_| {}).await, url },
+            Job::Look(jpeg) => Answer::Look(match image::load_from_memory(&jpeg) {
+                Ok(p) => seen(p.to_rgb8()).await,
+                Err(_) => None,
+            }),
+            Job::Model => {
+                let said = std::sync::atomic::AtomicUsize::new(0);
+                let going = |n: usize| {
+                    let part = n * 100 / eyes::SIZE;
+                    if part > said.swap(part, std::sync::atomic::Ordering::Relaxed) {
+                        em.emit(Event::Glass(Box::new(Answer::Model(Ok(part as f32 / 101.0)))));
+                    }
+                };
+                let got = match read(get(&client, eyes::URL).timeout(Duration::from_secs(3600)), eyes::SIZE, going).await {
+                    Ok(bytes) => tokio::task::spawn_blocking(move || eyes::keep(&bytes)).await.unwrap_or_else(|e| Err(e.to_string())),
+                    Err(e) => Err(e),
+                };
+                Answer::Model(got.map(|()| 1.0))
+            }
+            Job::Folder(of) => {
+                let _ = tokio::task::spawn_blocking(move || eyes::folder(&of, |all, more, done| em.emit(Event::Glass(Box::new(Answer::Folder { of: of.clone(), all, more, done }))))).await;
+                return;
+            }
+            Job::Whole(url) => Answer::Whole { result: picture(&client, &url).await, url },
             Job::Link(url) => Answer::Whole { result: linked(&client, &url).await, url },
             Job::Update(step) => return super::updates::run(&client, step, &em).await,
         };

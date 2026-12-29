@@ -13,10 +13,12 @@
 //! website in a page (`pins.rs`).
 
 use super::model::{self, hsl, Rgb};
+use super::eyes::{self, Gist};
 use super::net::{self, Answer, Body, Job, Thumb};
 use super::pins::{self, Pins};
 use super::control::dress;
 use super::picker::Ask;
+use super::shelf::Place;
 use super::{rgb, shelf};
 use crate::app::RustCord;
 use crate::backend::Command;
@@ -89,9 +91,19 @@ struct Mine {
     made: egui::TextureHandle,
     /// What it is like, as words to search for.
     words: Vec<&'static str>,
+    /// What it is of, once it was looked at (see `eyes.rs`), and in words.
+    sense: Option<Gist>,
+    seen: Vec<&'static str>,
     /// As it is sent, if "Which anime is this?" is asked: a small JPEG.
     jpeg: std::sync::Arc<[u8]>,
     file: Vec<u8>,
+}
+
+struct Folder {
+    at: std::path::PathBuf,
+    all: usize,
+    found: Vec<(String, Gist)>,
+    done: bool,
 }
 
 /// What a card's picture has come to.
@@ -130,6 +142,13 @@ pub struct Studio {
     /// Pinterest, in a page.
     pub(super) pins: Pins,
     pictures: HashMap<String, Shown>,
+    /// What they are of, if the model for that is here (`sees`); and how much
+    /// of it is, while it is on its way.
+    senses: HashMap<String, Option<Gist>>,
+    sees: bool,
+    model: Option<f32>,
+    /// The pictures of a folder of this computer.
+    folder: Option<Folder>,
     /// Answers of the last minutes: the same search isn't sent twice.
     answers: HashMap<String, (Instant, Value)>,
     open: Option<Set>,
@@ -160,6 +179,8 @@ enum Asked {
     Shelf(usize),
     /// Like the picture of yours; or banners for it.
     Mine { banners: bool },
+    /// The folder of this computer.
+    Folder,
 }
 
 /// What AniList is asked for.
@@ -460,6 +481,55 @@ impl Studio {
         (self.asked, self.page) = (Asked::Once, 1);
         self.pool.clear();
         self.paired.clear();
+        self.sees = eyes::here();
+    }
+
+    /// The picture is here, and was looked at if it can be; or it won't come.
+    fn known(&self, p: &Pic) -> bool {
+        match self.pictures.get(&p.thumb) {
+            Some(Shown::Here { .. }) => !self.sees || self.senses.contains_key(&p.thumb),
+            Some(Shown::Gone(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// How far a picture is from another by what is in them; nothing without a
+    /// look at both.
+    fn unlike(&self, a: Option<&Gist>, b: &Pic) -> f64 {
+        let b = self.senses.get(&b.thumb).and_then(Option::as_ref);
+        a.zip(b).map_or(0.0, |(a, b)| 1.4 * f64::from(1.0 - eyes::alike(a, b)))
+    }
+
+    /// What is searched for now, in words: what was typed, else what is in the
+    /// picture of yours.
+    fn about(&self) -> String {
+        let typed = self.typed.trim();
+        if !typed.is_empty() && !typed.starts_with("https://") {
+            return typed.to_owned();
+        }
+        let Some(m) = &self.mine else { return String::new() };
+        let words: Vec<_> = if m.seen.is_empty() { m.words.iter() } else { m.seen.iter() }.copied().filter(|w| !matches!(*w, "photograph" | "digital art")).take(4).collect();
+        words.join(" ")
+    }
+
+    /// The folder's pictures: those like what was typed, and like the picture of
+    /// yours, first; or those called that.
+    fn from_folder(&self) -> Vec<Set> {
+        let Some(f) = &self.folder else { return Vec::new() };
+        let typed = self.typed.trim().to_lowercase();
+        let meant = eyes::meant(&typed);
+        let mine = self.mine.as_ref().and_then(|m| m.sense.clone());
+        let mut all: Vec<(f32, &String)> = f.found.iter().map(|(url, s)| {
+            let by = |to: &Option<Gist>, k: f32| to.as_ref().map_or(0.0, |t| eyes::alike(t, s) * k);
+            let called = !typed.is_empty() && url.rsplit(['/', '\\']).next().is_some_and(|n| n.to_lowercase().contains(&typed));
+            // (Words lie far from pictures: their differences are small ones.)
+            (by(&meant, 3.0) + by(&mine, 1.0) + f32::from(u8::from(called)), url)
+        }).collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        all.into_iter().take(60 * usize::from(self.page)).map(|(_, url)| {
+            let name = std::path::Path::new(url).file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            Set { avatar: Some(Pic { thumb: url.clone(), full: url.clone(), page: String::new(), credit: "My computer".to_owned() }), name, ..Set::default() }
+        }).collect()
     }
 
     /// A new list, of what can be asked for again.
@@ -506,6 +576,18 @@ impl Studio {
         self.begin(name.trim(), Asked::Named)
     }
 
+    /// What was typed, where searches go.
+    fn search(&mut self, typed: &str) -> Vec<Job> {
+        match shelf::get(|s| s.place) {
+            Place::Pinterest => {
+                self.pins.show(pins::search_page(typed, false), false);
+                Vec::new()
+            }
+            Place::Web => self.by_name(typed),
+            Place::Here => self.begin("Pictures on this computer", Asked::Folder),
+        }
+    }
+
     /// The page of the list that is next.
     fn ask(&mut self) -> Vec<Job> {
         let mut jobs = Vec::new();
@@ -549,6 +631,11 @@ impl Studio {
                 self.ask_wallhaven(&mut jobs, "pool", words, colour);
             }
             Asked::Mine { banners } => self.ask_like_mine(banners, &mut jobs),
+            Asked::Folder => {
+                self.found = self.from_folder();
+                let about = self.about();
+                self.ask_wallhaven(&mut jobs, "pool", if about.is_empty() { "anime" } else { &about }, None);
+            }
         }
         jobs
     }
@@ -577,6 +664,12 @@ impl Studio {
             if !name.is_empty() {
                 self.ask_anilist(jobs, "kin", Want::Named(&name));
                 self.ask_wallhaven(jobs, "walls", &name, None);
+            }
+            // By what is in it, where that is known.
+            if let Some(m) = self.mine.as_ref().filter(|m| !m.seen.is_empty()) {
+                for what in m.seen.clone().into_iter().take(2) {
+                    self.ask_wallhaven(jobs, "walls", what, None);
+                }
             }
             // By both of the colours that stand out in it.
             for colour in [colours[1], colours[2]] {
@@ -704,7 +797,7 @@ impl Studio {
     /// Finds the banner of each set in the list whose avatar is here: its show's
     /// or one of the pool, the nearest in colour, and not the same for all.
     fn pair(&mut self) {
-        let here = |p: &Pic| self.pictures.get(&p.thumb).is_some_and(|s| !matches!(s, Shown::Coming));
+        let here = |p: &Pic| self.known(p);
         let asking = self.waiting.iter().any(|w| w.split('|').nth(1) == Some("pool"));
         if self.view != View::Found || asking || !self.pool.iter().all(here) {
             return;
@@ -716,12 +809,13 @@ impl Studio {
         }
         let mut new = Vec::new();
         for s in self.found.iter().filter(|s| s.banner.as_ref().is_none_or(here)) {
-            let Some((avatar, colours)) = s.avatar.as_ref().and_then(|a| Some((a, self.colours(a)?))) else { continue };
+            let Some((avatar, colours)) = s.avatar.as_ref().filter(|a| here(a)).and_then(|a| Some((a, self.colours(a)?))) else { continue };
+            let sense = self.senses.get(&avatar.thumb).and_then(Option::as_ref);
             if self.paired.contains_key(&avatar.full) {
                 continue;
             }
             let own = s.banner.iter().filter_map(|b| Some((b, self.colours(b)?)));
-            let score = |c: Scheme, k: f64, p: &Pic| crate::palette::apart(colours, c) * k + 0.12 * f64::from(used.get(&p.full).copied().unwrap_or(0));
+            let score = |c: Scheme, k: f64, p: &Pic| crate::palette::apart(colours, c) * k + self.unlike(sense, p) + 0.12 * f64::from(used.get(&p.full).copied().unwrap_or(0));
             let all = own.map(|(p, c)| (score(c, 0.55, p), p)).chain(pool.iter().map(|(p, c)| (score(*c, 1.0, p), *p)));
             let best = all.filter(|(_, p)| p.full != avatar.full).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1.clone());
             if let Some(b) = &best {
@@ -745,7 +839,8 @@ impl Studio {
     fn opened(&self, set: &Set) -> Set {
         let mut set = self.dressed(set);
         if let Some(colours) = self.set_colours(&set) {
-            let mut near: Vec<(f64, &Pic)> = self.pool.iter().filter_map(|p| Some((crate::palette::apart(colours, self.colours(p)?), p))).collect();
+            let sense = set.avatar.as_ref().and_then(|a| self.senses.get(&a.thumb)).and_then(Option::as_ref);
+            let mut near: Vec<(f64, &Pic)> = self.pool.iter().filter_map(|p| Some((crate::palette::apart(colours, self.colours(p)?) + self.unlike(sense, p), p))).collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
             set.options.extend(near.into_iter().take(12).map(|n| n.1.clone()));
         }
@@ -763,16 +858,17 @@ impl Studio {
     /// Once every picture is here (or won't be), the nearest in colour come
     /// first and those that aren't near at all go.
     fn settle(&mut self) {
-        let done = |s: &Set| self.main(s).is_none_or(|p| matches!(self.pictures.get(&p.thumb), Some(Shown::Here { .. } | Shown::Gone(_))));
+        let done = |s: &Set| self.main(s).is_none_or(|p| self.known(p));
         let Some(near) = self.near.filter(|_| !self.settled && self.waiting.is_empty() && !self.found.is_empty() && self.found.iter().all(done)) else { return };
         self.settled = true;
         let mut all: Vec<(f64, Set)> = std::mem::take(&mut self.found).into_iter().filter_map(|s| {
             let main = self.main(&s)?;
-            let apart = crate::palette::apart(near, self.colours(main)?);
+            let mine = self.mine.as_ref().filter(|_| matches!(self.asked, Asked::Mine { .. })).and_then(|m| m.sense.as_ref());
+            let apart = crate::palette::apart(near, self.colours(main)?) + self.unlike(mine, main);
             Some((if self.kin.contains(&main.full) { apart * 0.6 } else { apart }, s))
         }).collect();
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let keep = all.iter().take_while(|s| s.0 < 0.9).count().clamp(6, 40 * usize::from(self.page));
+        let keep = all.iter().take_while(|s| s.0 < 1.3).count().clamp(6, 40 * usize::from(self.page));
         self.found = all.into_iter().take(keep).map(|s| s.1).collect();
         // (The open one has waited for its banner.)
         if self.open.as_ref().is_some_and(|o| o.avatar.is_none() && o.banner.is_none()) {
@@ -789,13 +885,30 @@ impl Studio {
         Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), avatar: None, chosen: banner.is_some(), banner, options })
     }
 
-    fn take_mine(&mut self, ctx: &egui::Context, bytes: Vec<u8>) -> Result<(), String> {
+    /// A picture of yours: it is looked at first, if it can be, then a set is
+    /// made for it.
+    fn take_mine(&mut self, ctx: &egui::Context, bytes: Vec<u8>) -> Result<Vec<Job>, String> {
+        self.put_mine(ctx, bytes)?;
+        self.sees = eyes::here();
+        match &self.mine {
+            Some(m) if self.sees => Ok(vec![Job::Look(m.jpeg.clone())]),
+            _ => Ok(self.with_mine()),
+        }
+    }
+
+    fn with_mine(&mut self) -> Vec<Job> {
+        if shelf::get(|s| s.place) == Place::Here && self.folder.is_some() { self.begin("Pictures on this computer", Asked::Folder) } else { self.like_mine(true) }
+    }
+
+    fn put_mine(&mut self, ctx: &egui::Context, bytes: Vec<u8>) -> Result<(), String> {
         let small = net::thumb(&bytes)?;
         let picture = image::RgbaImage::from_raw(small.pixels.size[0] as u32, small.pixels.size[1] as u32, small.pixels.pixels.iter().flat_map(|p| p.to_srgba_unmultiplied()).collect()).ok_or("it isn't a picture")?;
         let mut jpeg = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(picture).to_rgb8().write_to(&mut jpeg, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
         self.mine = Some(Mine {
             words: words(small.colours, &small.pixels),
+            sense: None,
+            seen: Vec::new(),
             colours: small.colours,
             size: small.size,
             made: ctx.load_texture("glass-made", small.made, egui::TextureOptions::LINEAR),
@@ -839,10 +952,46 @@ impl RustCord {
                 };
                 studio.pictures.insert(url, shown);
             }
+            Answer::Seen { url, sense } => {
+                studio.senses.insert(url, sense);
+            }
+            Answer::Look(sense) => {
+                if let Some(m) = &mut studio.mine {
+                    m.seen = sense.as_ref().map_or_else(Vec::new, |s| eyes::words(s));
+                    m.sense = sense;
+                    jobs.extend(studio.with_mine());
+                }
+            }
+            Answer::Model(got) => match got {
+                Ok(part) if part < 1.0 => studio.model = Some(part),
+                Ok(_) => {
+                    // (All that is shown is looked at now.)
+                    studio.model = None;
+                    studio.pictures.clear();
+                    studio.paired.clear();
+                    studio.sees = true;
+                    if let Some(m) = &studio.mine {
+                        jobs.push(Job::Look(m.jpeg.clone()));
+                    }
+                }
+                Err(e) => {
+                    studio.model = None;
+                    studio.errors.push(trf("The picture model wasn't downloaded: {error}", &[("error", &tr(&e))]));
+                }
+            },
+            Answer::Folder { of, all, more, done } => {
+                if let Some(f) = studio.folder.as_mut().filter(|f| f.at == of) {
+                    (f.all, f.done) = (all, done);
+                    f.found.extend(more);
+                    if studio.asked == Asked::Folder {
+                        studio.found = studio.from_folder();
+                    }
+                }
+            }
             Answer::Whole { url, result } if studio.link.as_ref() == Some(&url) => {
                 studio.link = None;
                 match result.and_then(|b| studio.take_mine(ctx, b)) {
-                    Ok(()) => jobs.extend(studio.like_mine(true)),
+                    Ok(more) => jobs.extend(more),
                     // (The page itself still can be shown, and the picture pressed there.)
                     Err(_) if pins::is_page(&url) => {
                         studio.pins.show(url, false);
@@ -980,13 +1129,10 @@ impl RustCord {
             // (A link needs no press.)
             go |= pasted(ui, &r) && studio.typed.trim().starts_with("https://");
             go |= Button::primary("Search").size(Size::Sm).enabled(!studio.typed.trim().is_empty()).show(ui, t).clicked();
-            if Button::secondary("Pinterest…").size(Size::Sm).show(ui, t).clicked() {
-                studio.pins.show(pins::search_page(&studio.typed, false), false);
-            }
             if Button::secondary("Search by picture…").size(Size::Sm).show(ui, t).clicked() {
                 let picked = rfd::FileDialog::new().set_title(tr("Choose a Picture")).add_filter(tr("Pictures"), &["png", "jpg", "jpeg", "webp", "gif"]).pick_file();
                 match picked.map(|p| std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| studio.take_mine(ui.ctx(), b))) {
-                    Some(Ok(())) => jobs.extend(studio.like_mine(true)),
+                    Some(Ok(more)) => jobs.extend(more),
                     Some(Err(e)) => studio.errors.push(tr(&e).to_owned()),
                     None => {}
                 }
@@ -1000,8 +1146,10 @@ impl RustCord {
         } else if go && !studio.typed.trim().is_empty() {
             let typed = studio.typed.clone();
             shelf::edit(|s| s.searched(&typed));
-            jobs.extend(studio.by_name(&typed));
+            jobs.extend(studio.search(&typed));
         }
+        ui.add_space(6.0);
+        jobs.extend(place_ui(ui, t, studio));
         let before = shelf::get(|s| s.searches.clone());
         if !before.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -1010,7 +1158,7 @@ impl RustCord {
                 for s in before.iter().take(6) {
                     if ui.add(egui::Label::new(RichText::new(s).size(12.5).color(t.text_link)).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         studio.typed = s.clone();
-                        jobs.extend(studio.by_name(s));
+                        jobs.extend(studio.search(s));
                     }
                 }
             });
@@ -1022,8 +1170,13 @@ impl RustCord {
             if small("Recommended for you").show(ui, t).clicked() {
                 jobs.extend(studio.begin("Recommended for you", Asked::Recommended));
             }
-            for (i, (name, ..)) in SHELVES.iter().enumerate() {
+            for (i, (name, shelf, words)) in SHELVES.iter().enumerate() {
                 if small(name).show(ui, t).clicked() {
+                    if shelf::get(|s| s.place) == Place::Pinterest {
+                        let words = if matches!(shelf, Shelf::Colour(_)) { format!("{name} {words}") } else { (*words).to_owned() };
+                        studio.pins.show(pins::search_page(&words, false), false);
+                        continue;
+                    }
                     jobs.extend(studio.begin(name, Asked::Shelf(i)));
                 }
             }
@@ -1116,7 +1269,6 @@ impl RustCord {
             }
         }
         studio.settle();
-
         subheading(ui, t, "Your taste");
         let mut personal = shelf::get(|s| s.personal);
         if let Some(on) = crate::ui::settings::toggle_row(ui, t, "Learn what I like", "What you search for and save decides what is recommended. It stays on this computer.", personal) {
@@ -1150,7 +1302,7 @@ impl RustCord {
 /// Your picture, what it is like, and what can be done with it.
 fn mine_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, wear: &mut Option<Scheme>) -> Vec<Job> {
     let mut jobs = Vec::new();
-    let Some((texture, size, colours, words, jpeg)) = studio.mine.as_ref().map(|m| (m.texture.id(), m.size, m.colours, m.words.clone(), m.jpeg.clone())) else { return jobs };
+    let Some((texture, size, colours, words, jpeg)) = studio.mine.as_ref().map(|m| (m.texture.id(), m.size, m.colours, m.seen.iter().chain(&m.words).copied().collect::<Vec<_>>(), m.jpeg.clone())) else { return jobs };
     let mut gone = false;
     ui.add_space(8.0);
     Frame::none().fill(t.bg_hover).rounding(12.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
@@ -1172,7 +1324,11 @@ fn mine_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, wear: &mut Option<Scheme
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     let small = small_button;
-                    if Button::primary("Complete set").size(Size::Sm).show(ui, t).clicked() {
+                    if Button::primary("More like it on Pinterest").size(Size::Sm).show(ui, t).clicked() {
+                        studio.typed.clear();
+                        studio.pins.show(pins::search_page(&studio.about(), false), false);
+                    }
+                    if small("Complete set").show(ui, t).clicked() {
                         jobs.extend(studio.like_mine(true));
                     }
                     if small("Its colours on everything").show(ui, t).clicked() {
@@ -1192,6 +1348,61 @@ fn mine_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, wear: &mut Option<Scheme
     });
     if gone {
         studio.mine = None;
+    }
+    jobs
+}
+
+/// Where searches go, and what each of those places needs.
+fn place_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio) -> Vec<Job> {
+    let mut jobs = Vec::new();
+    let (mut place, last) = shelf::get(|s| (s.place, s.folder.clone()));
+    let mut folder = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.label(RichText::new(tr("Search in")).size(13.0).color(t.text_muted));
+        for (one, name) in Place::ALL {
+            let b = if one == place { Button::primary(name) } else { Button::secondary(name) };
+            if b.size(Size::Sm).show(ui, t).clicked() {
+                place = one;
+                shelf::edit(|s| s.place = one);
+                if one == Place::Here && studio.sees && studio.folder.is_none() {
+                    folder = last.clone().filter(|f| f.is_dir());
+                }
+            }
+        }
+        if place == Place::Pinterest && small_button("Open Pinterest").show(ui, t).clicked() {
+            studio.pins.show(pins::search_page(&studio.about(), false), false);
+        }
+        if place == Place::Here && studio.sees && small_button("Choose a folder…").show(ui, t).clicked() {
+            folder = rfd::FileDialog::new().set_title(tr("Choose a folder…")).pick_folder();
+        }
+    });
+    if let Some(at) = folder {
+        shelf::edit(|s| s.folder = Some(at.clone()));
+        studio.folder = Some(Folder { at: at.clone(), all: 0, found: Vec::new(), done: false });
+        jobs.extend(studio.begin("Pictures on this computer", Asked::Folder));
+        jobs.push(Job::Folder(at));
+    }
+    if let (Place::Here, Some(f)) = (place, &studio.folder) {
+        let n = f.found.len();
+        ui.label(RichText::new(if f.done { trf("{n} pictures in {folder}. Write what is in the one you look for, or use a picture.", &[("n", &n), ("folder", &f.at.display())]) } else { trf("Looking at your pictures: {n} of {all}", &[("n", &n), ("all", &f.all)]) }).size(12.5).color(t.text_muted));
+        if !f.done {
+            ui.ctx().request_repaint_after(Duration::from_millis(300));
+        }
+    }
+    // The model that sees what is in a picture.
+    if let Some(part) = studio.model {
+        ui.add(egui::ProgressBar::new(part).desired_width(ui.available_width().min(420.0)).fill(t.accent));
+        note(ui, t, "Downloading the picture model…");
+    } else if !studio.sees {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if Button::primary("Understand pictures").size(Size::Sm).show(ui, t).clicked() {
+                studio.model = Some(0.0);
+                jobs.push(Job::Model);
+            }
+            note(ui, t, "Downloads a model once (89 MB, OpenAI's CLIP). Then RustCord knows what is in a picture: it says it in words to search for, finds what is like it, and searches your folders. It works on your computer and sends no picture anywhere.");
+        });
     }
     jobs
 }
@@ -1257,7 +1468,7 @@ fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set, wanted: &mut Vec<Str
     }
     let clip = ui.painter().with_clip_rect(rect.shrink(8.0));
     clip.text(pos2(rect.left() + 12.0, rect.top() + 128.0), Align2::LEFT_CENTER, tr(&set.name), medium(14.0), Color32::WHITE);
-    let credit = set.avatar.as_ref().or(set.banner.as_ref()).map_or("", |p| p.credit.as_str());
+    let credit = set.avatar.as_ref().or(set.banner.as_ref()).map_or("", |p| tr(&p.credit));
     clip.text(pos2(rect.left() + 12.0, rect.top() + 147.0), Align2::LEFT_CENTER, credit, FontId::proportional(11.0), Color32::from_white_alpha(170));
     if let Some(palette) = colours {
         for (i, c) in palette.into_iter().enumerate() {
@@ -1290,7 +1501,9 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
     // (Yours, in a set without one.)
     let mine = studio.mine.as_ref().filter(|_| set.avatar.is_none()).map(|m| (m.texture.id(), m.size, m.made.id()));
     let avatar: Option<Held> = here(&set.avatar).or(mine);
-    let banner = here(&set.banner).map(|b| (b.0, b.1)).or(avatar.map(|a| (a.2, [340, 120])));
+    // (Banners for your picture are still being compared: not the made one until then.)
+    let looking = set.avatar.is_none() && set.banner.is_none() && !studio.settled && matches!(studio.asked, Asked::Mine { banners: true });
+    let banner = here(&set.banner).map(|b| (b.0, b.1)).or(avatar.filter(|_| !looking).map(|a| (a.2, [340, 120])));
     let colours = studio.set_colours(set);
     let palette = colours.unwrap_or([[16, 17, 24], [60, 64, 90], [90, 96, 130], [225, 228, 238]]);
     let mood = model::moods_for(palette[1])[0].0;
@@ -1352,7 +1565,7 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
                         studio.open = Some(next_banner(set));
                     }
                     if small("Banner from Pinterest").enabled(avatar.is_some()).show(ui, t).clicked() {
-                        studio.pins.show(pins::search_page(&studio.typed, true), true);
+                        studio.pins.show(pins::search_page(&studio.about(), true), true);
                     }
                     if small("Search on Pinterest").show(ui, t).clicked() {
                         studio.pins.show(pins::search_page(set.tags.first().map_or("", |t| t), false), false);
@@ -1360,7 +1573,9 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
                     close = small("Close").show(ui, t).clicked();
                 });
                 ui.label(RichText::new(trf("Falling shapes that go with it: {name}", &[("name", &tr(mood))])).size(12.5).color(t.text_muted));
-                if set.banner.is_none() {
+                if looking {
+                    note(ui, t, "Looking for banners that go with it…");
+                } else if set.banner.is_none() {
                     note(ui, t, "The banner is made of the picture itself, so that it goes with it.");
                 }
                 for (what, pic) in [("Avatar", &set.avatar), ("Banner", &set.banner)] {
@@ -1370,7 +1585,7 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new(format!("{}: {}", tr(what), pic.credit)).size(12.0).color(t.text_muted));
+                        ui.label(RichText::new(format!("{}: {}", tr(what), tr(&pic.credit))).size(12.0).color(t.text_muted));
                         if pic.page.starts_with("https://") && ui.add(egui::Label::new(RichText::new(tr("Source")).size(12.0).color(t.text_link)).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(&pic.page));
                         }

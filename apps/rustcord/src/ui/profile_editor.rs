@@ -619,6 +619,8 @@ impl RustCord {
     }
 
     pub(super) fn profiles_tab(&mut self, ui: &mut Ui, t: &Theme) {
+        // (What is saved here is what others see: without LiquidGlass's effects.)
+        let _plain = discord::looks::plain();
         super::settings::heading(ui, t, "Profiles");
         let Some(me) = self.store.me_id() else {
             super::chat_placeholder::text_rows(ui, 2, t.text_normal, 5);

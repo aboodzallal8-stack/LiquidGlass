@@ -134,6 +134,20 @@ fn shop_product(sku: &str) -> Option<Value> {
     Some(json!({ "sku_id": sku, "items": [item] }))
 }
 
+fn demo_shop() -> discord::commerce::Shop {
+    let one = |kind: u32, i: u64, item: Value| json!({ "sku_id": (1000 * u64::from(kind) + i).to_string(), "name": format!("Demo {i}"), "type": kind, "items": [item] });
+    let products: Vec<Value> = (1..=9)
+        .flat_map(|i| {
+            [
+                one(0, i, json!({ "type": 0, "sku_id": (10 + i).to_string(), "asset": format!("a_demo{i}") })),
+                one(1, i, json!({ "type": 1, "sku_id": if i == 1 { EFFECT.to_owned() } else { (20 + i).to_string() }, "thumbnailPreviewSrc": format!("https://cdn.discordapp.com/demo/{i}.png") })),
+                one(2, i, json!({ "type": 2, "sku_id": (30 + i).to_string(), "asset": format!("nameplates/demo/{i}/"), "palette": (["crimson", "berry", "sky", "teal", "forest", "violet", "cobalt", "lemon", "clover"][i as usize - 1]) })),
+            ]
+        })
+        .collect();
+    serde_json::from_value(json!({ "categories": [{ "sku_id": "1", "name": "Demo", "products": products }] })).unwrap_or_default()
+}
+
 fn profile(user_id: u64, guild: Option<u64>) -> Value {
     let (bio, pronouns, accent) = match user_id {
         ME => ("Trying out **RustCord** 🦀", "they/them", 0x5865F2),
@@ -1846,6 +1860,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchQuests | Command::EnrollQuest { .. } => {
                 em.emit(Event::Quests(Err("Quests come from Discord, so they need a real account (this is the demo).".into())));
             }
+            // (For pictures of LiquidGlass's effects: things the demo has anyway.)
+            Command::FetchShop if crate::diagnostics::dev_var("RUSTCORD_DEV_SHOP").is_ok() => em.emit(Event::Shop(Ok(demo_shop()))),
             Command::FetchShop => em.emit(Event::Shop(Err("The Shop comes from Discord, so it needs a real account (this is the demo).".into()))),
             // (No call audio in the demo: the sound stops here, decoded.)
             Command::VoiceMicSound { sound, .. } => log::info!("demo: a soundboard sound for the mic arrived ({} samples, {} ms)", sound.len(), sound.len() / 48),

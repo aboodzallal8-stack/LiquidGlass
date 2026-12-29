@@ -11,6 +11,7 @@ in vec2 v_px;
 flat in int v_kind;
 flat in vec4 v_rand;
 flat in float v_near;
+flat in vec2 v_does;
 flat in vec3 v_head;
 uniform vec2 u_show;
 // Pictures of one's own, side by side, and how many.
@@ -64,27 +65,56 @@ float side(vec2 p, vec2 a, vec2 b) {
     return dot(p - a, vec2(-e.y, e.x));
 }
 
-// The tail of light at `s`, whose piece is at (0, `low`) and `head` big: x is
-// the colour it glows in, y its white-hot middle and its sparks.
-vec2 tail_light(vec2 s, float low, float head, vec4 rnd) {
-    float up = (s.y - low) / (0.98 - low);
-    if (up <= 0.0 || up >= 1.0) {
-        return vec2(0.0);
+// How bright the tail of light is at `s`, whose piece is at (0, `low`).
+float tail_light(vec2 s, float low, vec4 rnd) {
+    float up = (s.y - low) / (1.0 - low);
+    if (up <= 0.0) {
+        return 0.0;
     }
-    float left = 1.0 - up;
-    // As wide as the piece where it leaves it, and to a point from there.
-    float wide = head * 0.80 * pow(left, 1.25) + 0.004;
-    float x = abs(s.x) / wide;
-    float veil = exp(-x * x * 2.6) * pow(left, 1.7);
-    float core = exp(-pow(abs(s.x) / (wide * 0.22 + 0.003), 2.0)) * pow(left, 2.6);
-    // Sparks that stay behind, each a small cross of light.
-    vec2 grid = vec2(s.x * 8.0 + 0.5, s.y * 7.0 - u_time * 1.6 - rnd.x * 20.0);
+    float left = 1.0 - min(up, 1.0);
+    float wide = 0.02 + 0.13 * left * left;
+    float beam = pow(left, 1.4) * exp(-pow(s.x / wide, 2.0));
+    // Sparks that stay behind.
+    vec2 grid = vec2(s.x * 9.0, s.y * 9.0 - u_time * 2.2 - rnd.x * 20.0);
     vec2 cell = floor(grid);
     float pick = fract(sin(dot(cell, vec2(127.1, 311.7)) + rnd.y * 40.0) * 43758.5453);
-    vec2 at = abs(fract(grid) - 0.5 - 0.36 * (vec2(pick, fract(pick * 7.13)) * 2.0 - 1.0));
-    float spark = step(0.55, pick) * (exp(-dot(at, at) * 130.0) + 0.6 * exp(-(at.x + at.y) * 11.0 - at.x * at.y * 500.0));
-    spark *= smoothstep(head * 1.15, head * 0.35, abs(s.x)) * left * (0.35 + 0.65 * abs(sin(u_time * 4.0 + pick * 40.0)));
-    return vec2(veil, 0.75 * core + spark) * smoothstep(0.0, head * 0.9, up);
+    vec2 at = fract(grid) - 0.5 - 0.5 * (vec2(pick, fract(pick * 7.13)) - 0.5);
+    float spark = step(0.72, pick) * exp(-dot(at, at) * 60.0) * smoothstep(0.34, 0.10, abs(s.x)) * left;
+    return smoothstep(0.0, 0.16, up) * (0.80 * beam + 0.9 * spark * (0.5 + 0.5 * sin(u_time * 7.0 + pick * 40.0)));
+}
+
+// A line that goes left and right at random, sharp at each turn.
+float jag(float y, float seed) {
+    float n = floor(y);
+    vec2 v = fract(sin((vec2(n, n + 1.0) + seed * 57.0) * 91.3458) * 47453.5453) - 0.5;
+    return mix(v.x, v.y, y - n);
+}
+
+float zig(float y, float seed) {
+    return 0.30 * jag(y * 2.2, seed) + 0.17 * jag(y * 5.3, seed + 0.31) + 0.07 * jag(y * 13.0, seed + 0.62);
+}
+
+// How bright a stroke of lightning is at `p`: from the top (y is 1) to (0, -1).
+vec2 stroke(vec2 p, float seed, float now) {
+    // It comes down first, then all of it shines, once more, and goes out.
+    float tip = 1.0 - 2.05 * smoothstep(0.0, 0.16, now);
+    float shine = now < 0.16 ? 0.55 : max(exp(-(now - 0.16) * 7.0), 0.55 * exp(-pow((now - 0.52) / 0.09, 2.0)) + 0.25 * exp(-(now - 0.16) * 3.0)) * (1.0 - smoothstep(0.8, 1.0, now));
+    // (Its foot is where it was aimed at.)
+    float hold = smoothstep(-1.0, -0.55, p.y);
+    float at = zig(p.y, seed) * hold;
+    float slope = (zig(p.y + 0.02, seed) * smoothstep(-1.0, -0.55, p.y + 0.02) - at) / 0.02;
+    float d = abs(p.x - at) / sqrt(1.0 + slope * slope);
+    float core = exp(-pow(d / 0.0075, 2.0)), light = exp(-d * 26.0);
+    for (int i = 0; i < 3; i++) {
+        float from = 0.62 - 0.42 * float(i) + 0.2 * jag(float(i) + 3.0, seed);
+        float down = from - p.y, way = i == 1 ? -1.0 : 1.0, long_ = 0.42 - 0.07 * float(i);
+        float x = zig(from, seed) * smoothstep(-1.0, -0.55, from) + way * down * 0.42 + 0.5 * (zig(p.y * 1.7 + 9.0, seed + float(i)) - zig(from * 1.7 + 9.0, seed + float(i)));
+        float b = abs(p.x - x) * 0.8 / (1.0 - 0.7 * clamp(down / long_, 0.0, 1.0));
+        float there = step(0.0, down) * (1.0 - smoothstep(0.6, 1.0, down / long_));
+        core += 0.55 * there * exp(-pow(b / 0.0055, 2.0));
+        light += 0.35 * there * exp(-b * 34.0);
+    }
+    return vec2(core, light) * shine * smoothstep(tip - 0.02, tip + 0.02, p.y) * smoothstep(0.35, 0.24, abs(p.x)) * smoothstep(-1.0, -0.93, p.y);
 }
 
 float bolt(vec2 p) {
@@ -100,20 +130,58 @@ float bolt(vec2 p) {
     return d * s;
 }
 
-// What is at `p` of a piece: how deep inside it (below 0: outside), its colour,
-// the lines and marks on it, what glows without an edge, and how solid it is.
-float piece(vec2 p, vec4 rnd, out vec3 c, out float dark, out float bright, out float glow, out float solid) {
+void main() {
+    vec2 q = abs(v_px - (u_clip.xy + u_clip.zw) * 0.5) - (u_clip.zw - u_clip.xy) * 0.5 + u_radius;
+    float inside = clamp(0.5 - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0) + u_radius, 0.0, 1.0);
+    if (inside <= 0.0) {
+        discard;
+    }
+    vec2 p = v_p;
+    float beam = 0.0;
+    if (v_head.x > 0.0) {
+        float low = -1.0 + v_head.x * 1.02;
+        beam = tail_light(v_p, low, v_rand);
+        p = vec2(v_p.x, v_p.y - low) / v_head.x;
+        p = mat2(cos(v_head.y), -sin(v_head.y), sin(v_head.y), cos(v_head.y)) * p;
+        p.x /= v_head.z;
+    }
     float r = length(p);
     float angle = atan(p.x, p.y);
+    vec4 rnd = v_rand;
+    if (v_kind == 36) {
+        // (Which of those at and after `u_owns.z`, out of `u_owns.w`.)
+        float cell = u_owns.z + min(floor(rnd.w * u_owns.x), u_owns.x - 1.0);
+        vec4 c = texture(u_own, vec2((cell + 0.5 + p.x * 0.49) / u_owns.w, 0.5 - p.y * 0.49));
+        if (u_owns.y > 0.5) {
+            // (Read as light: back to the colours as the window has them.)
+            c.rgb = mix(c.rgb * 12.92, 1.055 * pow(max(c.rgb, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c.rgb));
+        }
+        c *= step(max(abs(p.x), abs(p.y)), 1.0);
+        // Light in the picture's own colour: what is at its middle.
+        vec4 own = vec4(0.0);
+        for (int i = 0; i < 5; i++) {
+            vec2 at = 0.34 * vec2(i == 1 ? 1.0 : i == 2 ? -1.0 : 0.0, i == 3 ? 1.0 : i == 4 ? -1.0 : 0.0);
+            own += texture(u_own, vec2((cell + 0.5 + at.x * 0.49) / u_owns.w, 0.5 - at.y * 0.49));
+        }
+        vec3 light = own.rgb / max(own.a, 0.05);
+        if (u_owns.y > 0.5) {
+            light = mix(light * 12.92, 1.055 * pow(max(light, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, light));
+        }
+        light = light / max(max(light.r, max(light.g, light.b)), 0.3);
+        float halo = beam + (u_show.x > 0.5 ? 0.50 * exp(-r * r * 2.6) : 0.0);
+        o_color = (c + vec4(light * halo, halo * 0.25) * (1.0 - c.a)) * (u_alpha * inside * v_near);
+        return;
+    }
+    // Above 0 inside the shape.
     float f = 0.0;
-    c = vec3(1.0);
-    dark = 0.0;
-    bright = 0.0;
-    glow = 0.0;
-    solid = 0.92;
+    vec3 c = vec3(1.0);
+    // Lines and marks on it, and what glows without an edge.
+    float dark = 0.0, bright = 0.0, glow = 0.0;
+    float solid = 0.92;
+
     if (v_kind == 0) { // petal
         float y = (p.y + 0.9) / 1.75;
-        f = y <= 0.0 || y >= 1.0 ? -0.05 - abs(p.x) - max(-y, y - 1.0) : 0.62 * pow(sin(PI * pow(y, 1.25)), 0.62) - abs(p.x);
+        f = y <= 0.0 || y >= 1.0 ? -0.1 : 0.62 * pow(sin(PI * pow(y, 1.25)), 0.62) - abs(p.x);
         f = min(f, 0.85 - 0.34 * max(1.0 - abs(p.x) * 4.5, 0.0) - p.y);
         c = mix(vec3(0.96, 0.47, 0.66), vec3(1.0, 0.86, 0.92), clamp(y + 0.25 * rnd.w, 0.0, 1.0));
         dark = 0.10 * smoothstep(0.05, 0.0, abs(p.x)) * step(p.y, 0.35);
@@ -145,25 +213,55 @@ float piece(vec2 p, vec4 rnd, out vec3 c, out float dark, out float bright, out 
             float k = float(i) * 0.92;
             dark = max(dark, 0.3 * smoothstep(0.035, 0.0, -line(p, vec2(0.0), 0.62 * vec2(sin(k), cos(k)), 0.0)));
         }
+    } else if (v_kind == 57) { // a stroke of lightning
+        vec2 l = stroke(p, rnd.x, v_does.y);
+        f = -1.0;
+        c = mix(rnd.w < 0.7 ? vec3(0.62, 0.72, 1.0) : vec3(0.86, 0.66, 1.0), vec3(1.0), clamp(l.x, 0.0, 1.0));
+        glow = l.x + 0.55 * l.y;
+    } else if (v_kind == 58) { // a soft flake
+        f = -1.0;
+        c = vec3(0.93, 0.97, 1.0);
+        glow = 0.92 * exp(-pow(r / 0.62, 3.0) * 1.6);
+    } else if (v_kind == 59) { // a drop that has landed
+        float k = v_does.y;
+        vec2 s = vec2(p.x, (p.y + 0.35) * 2.9);
+        float rim = length(s) - (0.18 + 0.72 * k);
+        f = -1.0;
+        c = vec3(0.78, 0.89, 1.0);
+        glow = 0.85 * (1.0 - k) * exp(-pow(rim / 0.13, 2.0));
+        for (int i = 0; i < 4; i++) {
+            float way = (float(i) - 1.5) * 0.62 + 0.4 * (rnd.x - 0.5);
+            vec2 drop = vec2(way * k * 0.95, -0.35 + (1.7 + 0.6 * rnd.y * float(i % 2)) * k - 2.3 * k * k);
+            glow += 1.0 * (1.0 - k) * exp(-dot(p - drop, p - drop) * 260.0);
+        }
     } else if (v_kind == 4) { // snow
+        // A sixth of it, turned round: an arm with twigs that differ from one
+        // crystal to the next.
         float a = abs(mod(angle, PI / 3.0) - PI / 6.0);
         vec2 s = r * vec2(sin(a), cos(a));
-        f = line(s, vec2(0.0), vec2(0.0, 0.88), 0.055);
-        f = max(f, line(s, vec2(0.0, 0.52), vec2(0.20, 0.74), 0.045));
-        f = max(f, line(s, vec2(0.0, 0.28), vec2(0.16, 0.45), 0.045));
-        c = vec3(0.90, 0.96, 1.0);
-        glow = 0.22 * exp(-r * r * 4.0);
+        vec2 twig = vec2(0.866, 0.5);
+        f = line(s, vec2(0.0), vec2(0.0, 0.92), 0.034);
+        f = max(f, line(s, vec2(0.0, 0.66), vec2(0.0, 0.66) + twig * (0.12 + 0.08 * rnd.x), 0.026));
+        f = max(f, line(s, vec2(0.0, 0.46), vec2(0.0, 0.46) + twig * (0.16 + 0.10 * rnd.y), 0.028));
+        f = max(f, line(s, vec2(0.0, 0.26), vec2(0.0, 0.26) + twig * (rnd.z > 0.5 ? 0.13 : 0.05), 0.030));
+        f = max(f, 0.030 - abs(s.y - (0.20 + 0.10 * step(0.6, rnd.x))));
+        f = max(f, rnd.z > 0.5 ? 0.055 - length(s - vec2(0.0, 0.90)) : -1.0);
+        c = mix(vec3(0.72, 0.88, 1.0), vec3(1.0), smoothstep(0.75, 0.10, r));
+        glow = 0.16 * exp(-r * r * 3.2);
     } else if (v_kind == 5) { // rain
+        // A streak that is thin and faint above and bright where the drop is.
         float y = (p.y + 1.0) * 0.5;
-        f = 0.045 - abs(p.x);
-        solid = 0.65 * (1.0 - y) * smoothstep(0.0, 0.06, y);
-        c = vec3(0.68, 0.84, 1.0);
+        float left = 1.0 - y;
+        float across = abs(p.x) / (0.016 + 0.042 * left);
+        f = -1.0;
+        glow = 1.0 * exp(-across * across * 1.4) * left * left * smoothstep(0.0, 0.05, y);
+        c = mix(vec3(0.50, 0.74, 1.0), vec3(0.86, 0.94, 1.0), left);
     } else if (v_kind == 6) { // heart
         f = heart(p);
-        c = mix(vec3(0.96, 0.08, 0.26), vec3(1.0, 0.30, 0.56), rnd.w);
+        c = mix(vec3(0.95, 0.16, 0.36), vec3(1.0, 0.46, 0.66), rnd.w);
     } else if (v_kind == 7) { // star
         f = star(p, 0.92, 0.46);
-        c = mix(vec3(1.0, 0.66, 0.10), vec3(1.0, 0.86, 0.32), rnd.w);
+        c = mix(vec3(1.0, 0.78, 0.22), vec3(1.0, 0.93, 0.62), rnd.w);
         glow = 0.18 * exp(-r * r * 3.0);
     } else if (v_kind == 8) { // sparkle
         float blink = 0.35 + 0.65 * abs(sin(u_time * (1.2 + rnd.y) + rnd.x * 6.283));
@@ -197,7 +295,7 @@ float piece(vec2 p, vec4 rnd, out vec3 c, out float dark, out float bright, out 
         float x = p.x - 0.22 * (p.y * p.y - 0.4);
         float y = clamp((p.y + 0.6) / 1.5, 0.0, 1.0);
         f = max(0.30 * pow(sin(PI * pow(y, 0.7)), 0.7) - abs(x) - (p.y < -0.6 || p.y > 0.9 ? 1.0 : 0.0), min(0.03 - abs(x), p.y + 0.97));
-        f -= 0.09 * smoothstep(0.86, 0.96, fract((p.y - abs(x) * 1.4) * 2.3 + rnd.x)) * smoothstep(0.05, 0.14, abs(x));
+        f -= 0.5 * step(0.93, fract((p.y - abs(x) * 1.4) * 2.3 + rnd.x)) * step(0.05, abs(x));
         c = mix(vec3(0.96, 0.97, 1.0), vec3(0.72, 0.80, 0.98), rnd.w * 0.7);
         dark = 0.22 * smoothstep(0.035, 0.0, abs(x)) + 0.10 * abs(sin((p.y - abs(x) * 1.4) * 34.0));
     } else if (v_kind == 14) { // clover
@@ -209,23 +307,16 @@ float piece(vec2 p, vec4 rnd, out vec3 c, out float dark, out float bright, out 
         c = mix(vec3(0.18, 0.58, 0.26), vec3(0.46, 0.80, 0.34), rnd.w);
         bright = 0.18 * smoothstep(0.04, 0.0, abs(l.x)) * step(length(s), 0.6);
     } else if (v_kind == 15) { // butterfly
-        vec2 s = vec2(abs(p.x), p.y + 0.04);
-        float l = length(s), a = atan(s.y, s.x);
-        float upper = 1.02 * pow(max(cos(clamp((a - 0.70) * 1.45, -1.57, 1.57)), 0.0), 0.55);
-        float lower = 0.76 * pow(max(cos(clamp((a + 0.86) * 1.75, -1.57, 1.57)), 0.0), 0.50) * (1.0 + 0.08 * cos(a * 14.0));
-        float wing = max(upper, lower) - l;
-        float body = line(s, vec2(0.0, -0.42), vec2(0.0, 0.30), 0.060);
-        f = max(wing * 0.55, max(body, line(s, vec2(0.02, 0.30), vec2(0.24, 0.78), 0.022)));
-        vec3 own = hue(0.50 + 0.44 * rnd.w);
-        c = mix(mix(vec3(1.0), own, 0.55), own * vec3(0.75, 0.62, 0.95), smoothstep(0.10, 0.85, l));
-        float veins = smoothstep(0.035, 0.0, abs(fract(a * 1.9 + 0.2) - 0.5) / 1.9 * l) * smoothstep(0.12, 0.3, l);
-        dark = max(max(0.86 * smoothstep(0.19, 0.09, wing), 0.34 * veins), 0.9 * step(0.0, max(body, -wing)));
-        // Pale dots in the dark edge.
-        bright = 0.9 * smoothstep(0.034, 0.016, length(vec2((abs(fract(a * 3.2) - 0.5)) / 3.2 * l, wing - 0.085))) * step(0.3, l);
-        dark *= 1.0 - bright;
+        vec2 s = vec2(abs(p.x), p.y);
+        vec2 up = mat2(0.80, 0.60, -0.60, 0.80) * (s - vec2(0.48, 0.32)), low = mat2(0.80, -0.60, 0.60, 0.80) * (s - vec2(0.36, -0.42));
+        float wing = max(1.0 - length(up / vec2(0.46, 0.36)), 1.0 - length(low / vec2(0.34, 0.26)));
+        f = max(wing * 0.36, max(line(s, vec2(0.0, -0.5), vec2(0.0, 0.4), 0.065), line(s, vec2(0.0, 0.4), vec2(0.2, 0.8), 0.028)));
+        c = 0.35 + 0.65 * hue(0.52 + 0.42 * rnd.w);
+        dark = 0.75 * max(smoothstep(0.28, 0.08, wing), step(s.x, 0.07));
+        bright = 0.7 * smoothstep(0.10, 0.05, length(s - vec2(0.62, 0.46)));
     } else if (v_kind == 16) { // moon
         f = min(0.86 - r, length(p - vec2(0.38, 0.16)) - 0.68);
-        c = vec3(1.0, 0.82, 0.38);
+        c = vec3(1.0, 0.90, 0.62);
         glow = 0.16 * exp(-r * r * 2.4);
     } else if (v_kind == 17) { // diamond
         vec2 s = vec2(abs(p.x), p.y);
@@ -422,7 +513,7 @@ float piece(vec2 p, vec4 rnd, out vec3 c, out float dark, out float bright, out 
         float up = (p.y + 0.85) / 1.75;
         float sway = 0.13 * sin(u_time * 5.0 + rnd.x * 6.0 + up * 4.0) * up;
         float wide = 0.98 * pow(clamp(up, 0.0, 1.0), 0.52) * (1.0 - clamp(up, 0.0, 1.0));
-        f = up <= 0.0 || up >= 1.0 ? -0.05 - abs(p.x - sway) - max(-up, up - 1.0) : wide * 1.45 - abs(p.x - sway);
+        f = up <= 0.0 || up >= 1.0 ? -0.1 : wide * 1.45 - abs(p.x - sway);
         float core = smoothstep(0.0, 0.42, f) * (1.0 - 0.7 * up);
         c = mix(vec3(0.98, 0.30, 0.06), vec3(1.0, 0.82, 0.25), core * 1.5);
         bright = 0.7 * smoothstep(0.30, 0.55, f) * (1.0 - up);
@@ -521,7 +612,7 @@ float piece(vec2 p, vec4 rnd, out vec3 c, out float dark, out float bright, out 
     } else if (v_kind == 51) { // moon and star
         f = min(0.80 - length(p - vec2(-0.08, 0.0)), length(p - vec2(0.26, 0.12)) - 0.62);
         f = max(f, star(p - vec2(0.42, 0.10), 0.36, 0.45));
-        c = mix(vec3(1.0, 0.70, 0.24), vec3(1.0, 0.88, 0.50), 0.5 + 0.5 * p.y);
+        c = mix(vec3(1.0, 0.86, 0.48), vec3(1.0, 0.96, 0.80), 0.5 + 0.5 * p.y);
         glow = 0.30 * exp(-r * r * 2.2);
     } else if (v_kind == 52) { // atom
         f = 0.15 - r;
@@ -568,130 +659,59 @@ float piece(vec2 p, vec4 rnd, out vec3 c, out float dark, out float bright, out 
             vec2 q = mat2(cos(k), sin(k), -sin(k), cos(k)) * (p - vec2(0.0, -0.52));
             float len = i < 4 ? 1.16 : 1.02;
             float y = clamp(q.y / len, 0.0, 1.0);
-            float leaf = q.y < 0.0 || q.y > len ? -0.05 - abs(q.x) - max(-q.y, q.y - len) : 0.30 * pow(sin(PI * pow(y, 0.85)), 0.85) - abs(q.x);
-            f = max(f, leaf);
-            if (leaf > 0.0) {
+            float leaf = q.y < 0.0 || q.y > len ? -0.1 : 0.30 * pow(sin(PI * pow(y, 0.85)), 0.85) - abs(q.x);
+            if (leaf > 0.0 || f < 0.0) {
                 float edge = smoothstep(0.045, 0.0, leaf);
                 c = leaf > 0.0 ? mix(mix(vec3(1.0, 0.93, 0.80), i < 4 ? vec3(0.90, 0.36, 0.66) : vec3(1.0, 0.62, 0.82), y), vec3(1.0), 0.5 * edge) : c;
+                f = max(f, leaf);
             }
         }
         glow = 0.34 * exp(-dot(p + vec2(0.0, 0.2), p + vec2(0.0, 0.2)) * 2.6);
+    } else { // shooting star
+        float up = clamp((p.y + 0.72) / 1.7, 0.0, 1.0);
+        float d = length(p - vec2(0.0, -0.72));
+        f = star(p - vec2(0.0, -0.72), 0.26, 0.5);
+        c = mix(vec3(1.0, 0.92, 0.66), vec3(0.72, 0.86, 1.0), rnd.w);
+        glow = 0.9 * exp(-d * d * 26.0) + 0.85 * step(-0.72, p.y) * (1.0 - up) * (1.0 - up) * exp(-pow(abs(p.x) / (0.03 + 0.10 * (1.0 - up)), 2.0));
     }
-    return mix(-1.0, f, step(max(abs(p.x), abs(p.y)), 1.06));
-}
 
-float deep(vec2 p, vec4 rnd) {
-    vec3 c;
-    float dark, bright, glow, solid;
-    return piece(p, rnd, c, dark, bright, glow, solid);
-}
-
-mat2 turn(float a) {
-    return mat2(cos(a), -sin(a), sin(a), cos(a));
-}
-
-void main() {
-    vec2 q = abs(v_px - (u_clip.xy + u_clip.zw) * 0.5) - (u_clip.zw - u_clip.xy) * 0.5 + u_radius;
-    float inside = clamp(0.5 - length(max(q, 0.0)) - min(max(q.x, q.y), 0.0) + u_radius, 0.0, 1.0);
-    if (inside <= 0.0) {
-        discard;
-    }
-    vec2 p = v_p;
-    vec2 beam = vec2(0.0);
-    if (v_head.x > 0.0) {
-        float low = -1.0 + v_head.x * 1.3;
-        beam = tail_light(v_p, low, v_head.x, v_rand);
-        p = turn(v_head.y) * (vec2(v_p.x, v_p.y - low) / v_head.x);
-        p.x /= v_head.z;
-    }
-    float r = length(p);
-    vec4 rnd = v_rand;
-    vec2 px = dFdx(p), py = dFdy(p);
-    if (r > 1.3 && beam.x + beam.y < 0.002 && v_kind != 36) {
-        discard;
-    }
-    if (v_kind == 36) {
-        // (Which of those at and after `u_owns.z`, out of `u_owns.w`.)
-        float cell = u_owns.z + min(floor(rnd.w * u_owns.x), u_owns.x - 1.0);
-        vec4 c = texture(u_own, vec2((cell + 0.5 + p.x * 0.49) / u_owns.w, 0.5 - p.y * 0.49));
-        if (u_owns.y > 0.5) {
-            // (Read as light: back to the colours as the window has them.)
-            c.rgb = mix(c.rgb * 12.92, 1.055 * pow(max(c.rgb, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c.rgb));
-        }
-        c *= step(max(abs(p.x), abs(p.y)), 1.0);
-        // Light in the picture's own colour: what is at its middle.
-        vec4 own = vec4(0.0);
-        for (int i = 0; i < 5; i++) {
-            vec2 at = 0.34 * vec2(i == 1 ? 1.0 : i == 2 ? -1.0 : 0.0, i == 3 ? 1.0 : i == 4 ? -1.0 : 0.0);
-            own += texture(u_own, vec2((cell + 0.5 + at.x * 0.49) / u_owns.w, 0.5 - at.y * 0.49));
-        }
-        vec3 light = own.rgb / max(own.a, 0.05);
-        if (u_owns.y > 0.5) {
-            light = mix(light * 12.92, 1.055 * pow(max(light, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, light));
-        }
-        light = light / max(max(light.r, max(light.g, light.b)), 0.3);
-        float halo = 0.6 * beam.x + beam.y + (u_show.x > 0.5 ? 0.50 * exp(-r * r * 2.6) : 0.0);
-        o_color = (c + vec4(light * halo, halo * 0.25) * (1.0 - c.a)) * (u_alpha * inside * v_near);
-        return;
-    }
-    vec3 c;
-    float dark, bright, glow, solid;
-    float f = piece(p, rnd, c, dark, bright, glow, solid);
-    // (Its light ends in a circle.)
-    float round = smoothstep(1.28, 0.70, r);
-    glow *= round;
+    // (Nothing of a piece is outside its own square: there is only its tail.)
+    float within = v_head.x > 0.0 ? smoothstep(1.12, 0.98, max(abs(p.x), abs(p.y))) : 1.0;
+    f = mix(-1.0, f, within);
+    glow *= within;
     float soft = max(fwidth(v_p.x), fwidth(v_p.y)) * (v_head.x > 0.0 ? 0.9 / v_head.x : 0.9) + 0.001;
     float shape = smoothstep(-soft, soft, f);
-    float grey = dot(c, vec3(0.299, 0.587, 0.114));
     if (u_color.a > 0.5) {
+        float grey = dot(c, vec3(0.299, 0.587, 0.114));
         c = u_color.rgb * (0.62 + 0.5 * grey);
-    } else {
-        // Deep colours: next to light, pale ones look like paper.
-        c = clamp(mix(vec3(grey), c, 1.28), 0.0, 1.0);
     }
+    // Lit from above, like the glass.
+    c *= 0.90 + 0.16 * p.y;
+    c = c * (1.0 - dark) + 0.16 * smoothstep(0.7, 0.0, length(p - vec2(-0.3, 0.4)));
+    c = mix(c, vec3(1.0), clamp(bright, 0.0, 1.0));
+    float a = shape * clamp(solid + bright, 0.0, 1.0);
     vec3 lit = u_color.a > 0.5 ? u_color.rgb : c / max(max(c.r, max(c.g, c.b)), 0.35);
-    // (Rain is light already.)
-    float style = v_kind == 5 ? 0.0 : u_show.x;
-    // (Those that are thin, or only light, have no sides.)
-    bool thin = v_kind == 4 || v_kind == 5 || v_kind == 9 || v_kind == 10 || v_kind == 11 || v_kind == 34 || v_kind == 45 || v_kind == 46;
-    float shine = 0.0;
-    if (!thin && f > -0.03) {
-        // Round like glass: `f` is how deep a place is, so its slope is where
-        // the surface there looks.
-        // (Its middle is flat.)
-        vec2 slope = f < 0.24 ? vec2(deep(p + vec2(0.012, 0.0), rnd), deep(p + vec2(0.0, 0.012), rnd)) - f : vec2(0.0);
-        // As the window sees it, however the piece is turned.
-        slope = vec2(dot(slope, px), dot(slope, py));
-        slope /= max(length(slope), 1e-5);
-        float depth = clamp(f / 0.24, 0.0, 1.0);
-        vec3 n = normalize(vec3(-slope * (1.0 - depth), 0.30 + depth));
-        float light = dot(n, normalize(vec3(-0.45, 0.75, 0.55)));
-        // Its shaded side is its own colour, deeper, never grey.
-        c = mix(pow(c, vec3(1.15, 1.75, 1.45)) * 0.80, c, smoothstep(-0.55, 0.60, light));
-        c += c * 0.30 * smoothstep(0.45, 1.0, light);
-        // Light that went through it gathers on the far side.
-        c += lit * 0.22 * smoothstep(0.10, 0.85, -light) * (1.0 - depth);
-        shine = 0.85 * pow(max(dot(n, normalize(vec3(-0.28, 0.46, 1.05))), 0.0), 40.0) * (1.0 - depth * 0.72);
-    }
-    c *= 0.93 + 0.13 * p.y;
-    c = c * (1.0 - dark);
-    c = mix(c, vec3(1.0), clamp(bright + shine * (1.0 - dark), 0.0, 1.0));
-    float a = shape * clamp(solid + bright + shine, 0.0, 1.0);
+    float edge = smoothstep(1.05, 0.68, length(p));
+    // (A shooting star is light already, as are rain, soft flakes and lightning.)
+    float style = v_kind == 27 || v_kind == 5 || v_kind > 56 ? 0.0 : u_show.x;
+    // What the pointer or a wave touches lights up.
+    c = mix(c, vec3(1.0), 0.28 * v_does.x);
+    glow += v_kind > 56 ? 0.0 : 0.32 * v_does.x * exp(-dot(p, p) * 2.6);
     if (style > 1.5) {
         // A tube of light along the outline, and little of what is in it.
         float tube = 1.0 - smoothstep(0.018, 0.018 + soft * 2.0 + 0.02, abs(f - 0.03));
-        a = max(0.16 * a, 0.95 * tube);
+        a = max(0.16 * a, 0.95 * tube) * within;
         c = mix(lit, vec3(1.0), 0.55 * tube);
-        glow = 0.6 * glow + 0.75 * exp(-abs(f - 0.03) * 13.0) * round * step(-0.6, f);
+        glow = 0.6 * glow + (0.75 * exp(-abs(f - 0.03) * 13.0)) * edge * step(-0.6, f);
     } else if (style > 0.5) {
-        // A thin bright rim, and a halo in its colour.
-        c = mix(c, mix(lit, vec3(1.0), 0.45), 0.55 * smoothstep(0.055, 0.0, f) * shape);
-        glow += (0.40 * exp(max(f, -1.0) * 9.0) + 0.16 * exp(max(f, -1.0) * 3.2)) * (1.0 - shape) * round * step(-0.95, f);
+        // Bright at its rim, with a halo.
+        c = mix(c, vec3(1.0), 0.32 * smoothstep(0.10, 0.0, f) * shape);
+        c = mix(c, lit, 0.22);
+        glow = glow + 0.62 * exp(max(f, -1.0) * 7.5) * (1.0 - shape) * edge * step(-0.75, f);
     }
     vec4 piece = vec4(clamp(c, 0.0, 1.0) * a, a);
     // (Light only adds.)
-    vec3 around = (u_color.a > 0.5 ? u_color.rgb : style > 0.5 ? lit : c) * glow;
-    around += lit * beam.x * 0.78 + mix(lit, vec3(1.0), 0.72) * beam.y;
-    piece = piece + vec4(around, (glow + beam.x) * 0.25) * (1.0 - a);
+    vec3 shine = (u_color.a > 0.5 ? u_color.rgb : style > 0.5 ? lit : c) * glow + mix(lit, vec3(1.0), 0.25 + 0.35 * beam) * beam;
+    piece = piece + vec4(shine, (glow + beam) * 0.25) * (1.0 - a);
     o_color = piece * (u_alpha * inside * v_near);
 }

@@ -545,16 +545,15 @@ impl User {
 
     /// Still image of the user's nameplate, if they have one.
     pub fn nameplate_url(&self) -> Option<String> {
-        let np = self.collectibles.as_ref()?.nameplate.as_ref().filter(|n| !n.asset.is_empty())?;
-        let asset = if np.asset.ends_with('/') { np.asset.clone() } else { format!("{}/", np.asset) };
+        let (asset, _) = self.plate()?;
+        let asset = if asset.ends_with('/') { asset } else { format!("{asset}/") };
         Some(format!("https://cdn.discordapp.com/assets/collectibles/{asset}static.png"))
     }
 
     /// The nameplate's palette colour (Discord's dark-theme background, 0xRRGGBB):
     /// the tint behind the picture and the plated buttons' hover.
     pub fn nameplate_color(&self) -> Option<u32> {
-        let np = self.collectibles.as_ref()?.nameplate.as_ref().filter(|n| !n.asset.is_empty())?;
-        Some(match np.palette.as_deref()? {
+        Some(match self.plate()?.1.as_deref()? {
             "crimson" => 0x900007,
             "berry" => 0x893A99,
             "sky" => 0x0080B7,
@@ -883,9 +882,23 @@ impl User {
     }
 
     pub fn decoration_url(&self) -> Option<String> {
-        self.avatar_decoration_data.as_ref().filter(|d| !d.asset.is_empty()).map(|d| {
-            format!("https://cdn.discordapp.com/avatar-decoration-presets/{}.png?size=96&passthrough=false", d.asset)
-        })
+        self.decoration().map(|asset| format!("https://cdn.discordapp.com/avatar-decoration-presets/{asset}.png?size=96&passthrough=false"))
+    }
+
+    /// The frame around their picture: the one you put on yourself here
+    /// ([`crate::looks`]), else theirs.
+    pub fn decoration(&self) -> Option<String> {
+        let own = || self.avatar_decoration_data.as_ref().map(|d| d.asset.clone());
+        crate::looks::worn(self.id).map(|w| w.decoration).filter(|d| !d.is_empty()).or_else(own).filter(|d| !d.is_empty())
+    }
+
+    /// The same for the plate behind their name: its file, and its colour's name.
+    fn plate(&self) -> Option<(String, Option<String>)> {
+        if let Some(w) = crate::looks::worn(self.id).filter(|w| !w.plate.is_empty()) {
+            return Some((w.plate, Some(w.palette)));
+        }
+        let np = self.collectibles.as_ref()?.nameplate.as_ref().filter(|n| !n.asset.is_empty())?;
+        Some((np.asset.clone(), np.palette.clone()))
     }
 
     /// What they go by: the name you gave them here ([`crate::looks`]), else theirs.

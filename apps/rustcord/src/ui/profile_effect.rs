@@ -58,7 +58,9 @@ impl RustCord {
     /// The profile effect `user` wears (in `guild`), asking Discord what it
     /// is made of the first time.
     pub(super) fn want_profile_effect(&mut self, user: Id, guild: Option<Id>) -> Option<Id> {
-        let sku = self.profile_for(user, guild)?.profile_effect()?;
+        // (The one you put on yourself here comes before your own.)
+        let here = discord::looks::worn(user).map(|w| w.effect).filter(|e| e.0 != 0);
+        let sku = here.or_else(|| self.profile_for(user, guild)?.profile_effect())?;
         let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
         self.api_get_once(&format!("effect:{sku}"), format!("/collectibles-products/{sku}?locale={locale}"));
         Some(sku)

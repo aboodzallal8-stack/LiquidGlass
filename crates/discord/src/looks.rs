@@ -3,7 +3,8 @@
 //! everything that names or draws a person asks their [`User`](crate::model::User).
 
 use crate::model::Id;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{PoisonError, RwLock};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,10 +67,82 @@ pub fn picture(user: Id) -> Option<&'static str> {
     of(user)?.picture
 }
 
+/// Discord's effects (its shop's) that somebody put on themselves for this computer:
+/// each empty, or 0, where they wear their own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Worn {
+    /// The frame around their picture, as the shop names its file.
+    pub decoration: String,
+    /// The plate behind their name, and its colour's name.
+    pub plate: String,
+    pub palette: String,
+    /// The effect over their profile: the shop item.
+    pub effect: Id,
+}
+
+/// Who wears them (0: nobody). Asked for wherever a person is drawn.
+static WEARER: AtomicU64 = AtomicU64::new(0);
+static WORN: RwLock<Option<Worn>> = RwLock::new(None);
+
+thread_local! {
+    static PLAIN: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn wear(user: Id, worn: &Worn) {
+    if *worn == Worn::default() || user.0 == 0 {
+        WEARER.store(0, Ordering::Relaxed);
+        return;
+    }
+    let mut now = WORN.write().unwrap_or_else(PoisonError::into_inner);
+    if now.as_ref() != Some(worn) {
+        *now = Some(worn.clone());
+    }
+    WEARER.store(user.0, Ordering::Relaxed);
+}
+
+pub fn worn(user: Id) -> Option<Worn> {
+    if user.0 == 0 || WEARER.load(Ordering::Relaxed) != user.0 || PLAIN.get() {
+        return None;
+    }
+    WORN.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// As long as this lives, everybody on this thread is drawn as Discord has them.
+pub struct Plain(bool);
+
+pub fn plain() -> Plain {
+    Plain(PLAIN.replace(true))
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        PLAIN.set(self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::User;
+    use crate::model::{AvatarDecoration, User};
+
+    #[test]
+    fn effects_put_on_here_are_in_place_of_ones_own() {
+        let me = User { id: Id(987_101), avatar_decoration_data: Some(AvatarDecoration { asset: "own".into(), sku_id: None }), ..Default::default() };
+        let other = User { id: Id(987_102), ..Default::default() };
+        wear(me.id, &Worn { plate: "nameplates/x/".into(), palette: "sky".into(), ..Default::default() });
+        // (No frame of the shop's was put on: their own stays.)
+        assert_eq!(me.decoration().as_deref(), Some("own"));
+        assert!(me.nameplate_url().unwrap().ends_with("collectibles/nameplates/x/static.png") && me.nameplate_color() == Some(0x0080B7));
+        wear(me.id, &Worn { decoration: "a_new".into(), effect: Id(5), ..Default::default() });
+        assert!(me.decoration_url().unwrap().contains("/a_new.png") && other.decoration().is_none() && me.nameplate_url().is_none());
+        {
+            let _plain = plain();
+            assert_eq!((me.decoration().as_deref(), worn(me.id)), (Some("own"), None));
+        }
+        assert_eq!(worn(me.id).unwrap().effect, Id(5));
+        wear(me.id, &Worn::default());
+        assert_eq!(me.decoration().as_deref(), Some("own"));
+    }
 
     #[test]
     fn a_person_goes_by_the_name_and_picture_given_here() {

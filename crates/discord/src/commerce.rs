@@ -254,6 +254,8 @@ pub struct ShopProduct {
     #[serde(rename = "type")]
     pub kind: u32,
     pub items: Vec<ShopItem>,
+    /// The same thing in other colours.
+    pub variants: Vec<ShopProduct>,
     /// "0" regular price, "4" with Nitro.
     pub prices: HashMap<String, ShopPrice>,
 }
@@ -266,6 +268,8 @@ pub struct ShopItem {
     pub sku_id: Id,
     pub asset: Option<String>,
     pub label: Option<String>,
+    /// A nameplate's colour.
+    pub palette: Option<String>,
     #[serde(rename = "thumbnailPreviewSrc")]
     pub thumbnail: Option<String>,
 }

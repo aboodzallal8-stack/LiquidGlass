@@ -73,6 +73,9 @@ sha2 = "0.10"
 fxtranslate = { version = "0.5", default-features = false, features = ["lean-embed", "mmap"] }
 whatlang = "0.18"
 zstd = { version = "0.14", default-features = false }
+# LiquidGlass's look at what is in a picture (src/ui/glass/eyes.rs): the one slow
+# step of it, with the processor's wide instructions where there are any.
+matrixmultiply = "0.3"
 # The update key's signature on installers (src/updater.rs); already in the
 # build through the voice crate's MLS.
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }

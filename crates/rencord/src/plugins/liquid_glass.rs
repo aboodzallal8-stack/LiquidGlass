@@ -332,16 +332,16 @@ impl Piece {
 #[serde(rename_all = "kebab-case")]
 pub enum Style {
     /// As they are, without light of their own.
+    #[default]
     Painted,
     /// Shining, with a halo.
-    #[default]
     Glow,
     /// Only their outline, as a neon tube.
     Neon,
 }
 
 impl Style {
-    pub const ALL: [(Style, &'static str); 3] = [(Style::Glow, "Shining"), (Style::Neon, "Neon"), (Style::Painted, "Plain")];
+    pub const ALL: [(Style, &'static str); 3] = [(Style::Painted, "Plain"), (Style::Glow, "Shining"), (Style::Neon, "Neon")];
 }
 
 /// Where the pieces fall.
@@ -386,8 +386,12 @@ pub struct Falling {
     pub depth: f32,
     /// Everything goes up instead of down.
     pub rise: bool,
+    /// (Not `style` in the file, nor `trail`: versions 2.1 to 2.3 wrote those for
+    /// everybody, with what isn't the usual any more.)
+    #[serde(rename = "drawn")]
     pub style: Style,
     /// They shoot down like stars, each with a tail of light.
+    #[serde(rename = "tails")]
     pub trail: bool,
     /// A click throws some of them around.
     pub burst: bool,
@@ -415,7 +419,7 @@ impl Falling {
 
 impl Default for Falling {
     fn default() -> Self {
-        Self { on: false, pieces: BTreeSet::from([Piece::Petal]), place: Place::Inside, calls: true, amount: 25.0, size: 100.0, speed: 100.0, wind: 130.0, spin: 100.0, opacity: 80.0, push: 50.0, gusts: 35.0, depth: 60.0, rise: false, style: Style::Glow, trail: true, burst: true, own: Vec::new(), stickers: BTreeSet::new(), tinted: false, color: [255, 170, 205] }
+        Self { on: false, pieces: BTreeSet::from([Piece::Petal]), place: Place::Inside, calls: true, amount: 25.0, size: 100.0, speed: 100.0, wind: 130.0, spin: 100.0, opacity: 80.0, push: 50.0, gusts: 35.0, depth: 60.0, rise: false, style: Style::Painted, trail: false, burst: true, own: Vec::new(), stickers: BTreeSet::new(), tinted: false, color: [255, 170, 205] }
     }
 }
 
@@ -601,6 +605,19 @@ pub struct ProfileLook {
     /// Badges you wear on your own card, by their names in the app's list.
     /// (Not shared with a look.)
     pub badges: BTreeSet<String>,
+    /// Discord's effects that you see on yourself. (Not shared either.)
+    pub effects: Effects,
+}
+
+/// Things of Discord's shop, tried on for this computer only: each by its file
+/// or its number there, empty or 0 for one's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+    pub decoration: String,
+    pub plate: String,
+    pub palette: String,
+    pub effect: u64,
 }
 
 impl ProfileLook {
@@ -611,7 +628,7 @@ impl ProfileLook {
 
 impl Default for ProfileLook {
     fn default() -> Self {
-        Self { on: true, everyone: false, colors: CardColors::Picture, own: [[96, 84, 230], [220, 80, 160]], strength: 45.0, corner: 16.0, round: 100.0, ring: 3.0, falling: true, countdown: true, badges: BTreeSet::new() }
+        Self { on: true, everyone: false, colors: CardColors::Picture, own: [[96, 84, 230], [220, 80, 160]], strength: 45.0, corner: 16.0, round: 100.0, ring: 3.0, falling: true, countdown: true, badges: BTreeSet::new(), effects: Effects::default() }
     }
 }
 
@@ -953,6 +970,12 @@ impl Look {
         within(&mut p.round, most::PERCENT, usual.round);
         within(&mut p.ring, ProfileLook::RING, usual.ring);
         p.badges.retain(|b| b.len() <= 48);
+        // (They become part of an address.)
+        for (text, slash) in [(&mut p.effects.decoration, false), (&mut p.effects.plate, true), (&mut p.effects.palette, false)] {
+            if text.len() > 160 || !text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-') || slash && c == '/') {
+                text.clear();
+            }
+        }
         while p.badges.len() > ProfileLook::BADGES {
             p.badges.pop_last();
         }
@@ -1076,7 +1099,7 @@ impl Look {
     /// The look as text for somebody else.
     pub fn to_text(&self) -> String {
         // (Who you gave a colour to is nobody else's business.)
-        format!("{PREFIX}{}", Self { people: BTreeMap::new(), falling: Falling { own: Vec::new(), ..self.falling.clone() }, profile: ProfileLook { badges: BTreeSet::new(), ..self.profile.clone() }, ..self.clone() }.to_json())
+        format!("{PREFIX}{}", Self { people: BTreeMap::new(), falling: Falling { own: Vec::new(), ..self.falling.clone() }, profile: ProfileLook { badges: BTreeSet::new(), effects: Effects::default(), ..self.profile.clone() }, ..self.clone() }.to_json())
     }
 
     /// A look somebody sent, or a file's: None if it isn't one.
@@ -1088,7 +1111,7 @@ impl Look {
         let json = &text[text.find(PREFIX)? + PREFIX.len()..];
         let look = serde_json::Deserializer::from_str(json).into_iter::<Self>().next()?.ok()?;
         let look = look.checked();
-        Some(Self { people: BTreeMap::new(), profile: ProfileLook { badges: BTreeSet::new(), ..look.profile.clone() }, ..look })
+        Some(Self { people: BTreeMap::new(), profile: ProfileLook { badges: BTreeSet::new(), effects: Effects::default(), ..look.profile.clone() }, ..look })
     }
 
     /// How clear the glass is, in one go: its amounts, not its colours.

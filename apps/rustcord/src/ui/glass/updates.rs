@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "2.3.0";
+pub const VERSION: &str = "2.4.0";
 pub const BUILD: u32 = 20_261_229;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
@@ -38,7 +38,16 @@ const SYSTEM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64"
 const MOST_FILE: usize = 300 << 20;
 const MOST_PROGRAM: u64 = 600 << 20;
 
-const NOTES: [(&str, &[&str]); 7] = [
+const NOTES: [(&str, &[&str]); 8] = [
+    (
+        "2.4.0",
+        &[
+            "Shapes look and drift as they did at first, and answer you: the pointer, a click, your voice",
+            "Rain that splashes, snow with crystals of its own, and lightning that strikes where you click",
+            "RustCord understands pictures: it names what is in them and searches Pinterest, other sites and your computer with it",
+            "Discord's effects on yourself: around your picture, over your profile, behind your name. Only you see them",
+        ],
+    ),
     (
         "2.3.0",
         &[

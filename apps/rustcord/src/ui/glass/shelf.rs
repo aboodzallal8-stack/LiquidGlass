@@ -29,11 +29,30 @@ pub struct Shelf {
     pub taste: BTreeMap<String, f32>,
     /// `seen`, `searches` and `taste` are kept at all.
     pub personal: bool,
+    /// Where a search goes.
+    pub place: Place,
+    /// The folder of pictures that was searched last.
+    pub folder: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Place {
+    #[default]
+    Pinterest,
+    /// AniList, Wallhaven and Openverse.
+    Web,
+    /// A folder of this computer.
+    Here,
+}
+
+impl Place {
+    pub const ALL: [(Self, &'static str); 3] = [(Self::Pinterest, "Pinterest"), (Self::Web, "Other sites"), (Self::Here, "My computer")];
 }
 
 impl Default for Shelf {
     fn default() -> Self {
-        Self { colours: Vec::new(), sets: Vec::new(), seen: Vec::new(), searches: Vec::new(), taste: BTreeMap::new(), personal: true }
+        Self { colours: Vec::new(), sets: Vec::new(), seen: Vec::new(), searches: Vec::new(), taste: BTreeMap::new(), personal: true, place: Place::default(), folder: None }
     }
 }
 

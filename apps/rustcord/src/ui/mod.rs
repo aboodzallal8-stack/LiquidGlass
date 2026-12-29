@@ -1459,10 +1459,10 @@ pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> Stri
 /// A user's avatar decoration (frame): Discord's animated PNG while `playing`
 /// (played by the animation player), the still otherwise or while it loads.
 pub fn decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
-    let d = user.avatar_decoration_data.as_ref().filter(|d| !d.asset.is_empty())?;
-    let still = format!("https://cdn.discordapp.com/avatar-decoration-presets/{}.png?size=96&passthrough=false", d.asset);
-    if playing && animating() && d.asset.starts_with("a_") {
-        let moving = format!("https://cdn.discordapp.com/avatar-decoration-presets/{}.png?size=96&passthrough=true", d.asset);
+    let asset = user.decoration()?;
+    let still = format!("https://cdn.discordapp.com/avatar-decoration-presets/{asset}.png?size=96&passthrough=false");
+    if playing && animating() && asset.starts_with("a_") {
+        let moving = format!("https://cdn.discordapp.com/avatar-decoration-presets/{asset}.png?size=96&passthrough=true");
         if let Some(frame) = crate::video::frame_uri(&moving, true) {
             return Some(frame);
         }

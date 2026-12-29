@@ -170,6 +170,7 @@ impl RustCord {
     /// After a frame: the page is where the studio left room for it, and gone
     /// when it didn't.
     pub(crate) fn manage_pins(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        super::eyes::rest();
         let pins = &mut self.glass.studio.pins;
         let Some(rect) = pins.place.take().filter(|_| pins.open) else {
             pins.view = None;

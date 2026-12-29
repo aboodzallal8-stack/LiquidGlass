@@ -19,7 +19,9 @@
 
 mod badges;
 mod colours;
+mod effects;
 mod control;
+mod eyes;
 pub mod gpu;
 mod picker;
 pub mod shelf;
@@ -490,6 +492,7 @@ impl RustCord {
 
     /// Before a frame is drawn: the plugin's switch and look as they are now.
     pub(crate) fn glass_tick(&mut self, ctx: &egui::Context) {
+        self.wear_effects();
         self.glass_look_for_updates();
         let Some(entry) = self.glass_index().map(|i| &self.rencord.entries()[i]) else { return };
         // (Changed elsewhere too: a plugin profile, a restored backup.)
@@ -658,7 +661,7 @@ fn shower(p: &egui::Painter, ctx: &egui::Context, rect: Rect) {
 fn sample(ui: &egui::Ui, rect: Rect, piece: Piece, color: Option<Color32>, style: model::Style, trail: bool) {
     STATE.with_borrow_mut(|s| {
         let f = Falling { pieces: [piece].into(), opacity: 100.0, style, trail, ..Falling::default() };
-        let one = Fall { size: rect.width().min(rect.height()) * 0.42, color, flight: Flight::Sample, ..fall(&f, rect, rect, 0.0) };
+        let one = Fall { size: rect.width().min(rect.height()) * 0.46, color, flight: Flight::Sample, ..fall(&f, rect, rect, 0.0) };
         ui.painter().add(callback(&mut s.windows, ui.ctx(), Op::Fall(one)));
     });
 }

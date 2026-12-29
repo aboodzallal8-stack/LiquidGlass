@@ -254,6 +254,14 @@ Meta, [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)), fetched 
 Mozilla's Remote Settings and run by RustCord's own reader (`apps/rustcord/src/translate/langid.rs`);
 when it can't be downloaded, by [whatlang](https://github.com/greyblake/whatlang-rs) 0.18 (MIT).
 
+## CLIP (LiquidGlass's look at pictures)
+
+LiquidGlass's Profile Studio knows what is in a picture with OpenAI's
+[CLIP](https://github.com/openai/CLIP) ViT-B/32 (MIT License, Copyright (c) 2021 OpenAI), in the form
+converted by [Xenova](https://huggingface.co/Xenova/clip-vit-base-patch32) (MIT). The model isn't part of
+RustCord: it is downloaded when somebody asks for it. `apps/rustcord/assets/glass/words.bin` was made with it.
+The multiplications are done by [matrixmultiply](https://github.com/bluss/matrixmultiply) (MIT or Apache-2.0).
+
 ## Unicode CLDR (dates and language names)
 
 `apps/rustcord/src/dates/cldr.rs` (month and weekday names, AM/PM words and date patterns for

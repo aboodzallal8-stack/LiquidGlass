@@ -151,6 +151,8 @@ pub struct ControlCentre {
     /// What is typed in the search.
     search: String,
     pub(super) studio: super::studio::Studio,
+    /// Discord's shop was asked for, for its effects.
+    pub(super) asked_shop: bool,
     pub(super) updates: super::updates::Updates,
     /// It has yet to be saved, once the pointer lets go.
     unsaved: bool,
@@ -578,7 +580,13 @@ fn card_preview(ui: &mut Ui, t: &Theme, look: &ProfileLook, me: Option<&discord:
     }
     let name = me.map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
     crate::ui::paint_avatar_round(ui, av, round, me.map(|u| u.avatar_or_default(128)), &name);
+    if let Some(frame) = me.and_then(|u| crate::ui::decoration_uri(u, true)) {
+        egui::Image::new(frame).paint_at(ui, av.expand(8.0));
+    }
     let left = av.right() + 20.0;
+    if let Some(me) = me {
+        crate::ui::paint_nameplate(ui, Rect::from_min_max(pos2(left - 10.0, rect.top() + 55.0), pos2(rect.right() - 12.0, rect.top() + 89.0)), 8.0, me, crate::ui::Plate::MemberList, false, true, None);
+    }
     ui.painter().text(pos2(left, rect.top() + 72.0), Align2::LEFT_CENTER, &name, bold_font(20.0), Color32::WHITE);
     if worn.is_empty() {
         ui.painter().text(pos2(left, rect.top() + 98.0), Align2::LEFT_CENTER, tr("Pick badges below to see them here."), FontId::proportional(13.0), Color32::from_white_alpha(190));
@@ -1173,7 +1181,15 @@ impl RustCord {
             Tab::Sound => return self.glass_sound_ui(ui, t),
             Tab::Studio => return self.studio_ui(ui, t),
             Tab::Updates => return self.glass_updates_ui(ui, t),
-            Tab::Profile => changed |= profile_page(ui, t, &mut look.profile, next, &others),
+            Tab::Profile => {
+                let (put_on, wants) = super::effects::page(ui, t, &mut look.profile.effects, &self.shop, me.as_ref());
+                changed |= put_on;
+                changed |= profile_page(ui, t, &mut look.profile, next, &others);
+                if wants && !std::mem::replace(&mut self.glass.asked_shop, true) {
+                    self.shop = None;
+                    self.backend.send(crate::backend::Command::FetchShop);
+                }
+            }
             Tab::Mentions => changed |= mentions_page(ui, t, &mut look.mentions),
             Tab::Presets => return self.glass_presets_ui(ui, t),
             Tab::Themes => return self.glass_themes_ui(ui, t),
@@ -1808,7 +1824,7 @@ mod tests {
         let names = names.chain(Place::ALL.map(|p| p.1)).chain(Tiles::ALL.map(|p| p.1)).chain(Detail::ALL.map(|p| p.1)).chain(Frames::ALL.map(|p| p.1)).chain(FINISHES.iter().map(|f| f.name));
         let names = names.chain(model::moods().into_iter().map(|m| m.0)).chain(model::built_in().into_iter().map(|p| p.0)).chain(model::PALETTES.map(|p| p.0));
         let names = names.chain(Speaks::ALL.map(|p| p.1)).chain(CardColors::ALL.map(|p| p.1)).chain(Kind::ALL.map(|p| p.1)).chain(model::matches([90, 90, 200]).map(|p| p.0));
-        let names = names.chain(stickers::ALL.map(|s| s.1)).chain(super::super::colours::ALL.iter().map(|c| c.0)).chain(super::super::studio::names()).chain(super::super::updates::names()).chain(Dance::ALL.map(|d| d.1));
+        let names = names.chain(stickers::ALL.map(|s| s.1)).chain(super::super::colours::ALL.iter().map(|c| c.0)).chain(super::super::studio::names()).chain(super::super::eyes::names()).chain(super::super::updates::names()).chain(Dance::ALL.map(|d| d.1));
         for name in names {
             assert!(arabic[name].is_string(), "{name}");
         }
