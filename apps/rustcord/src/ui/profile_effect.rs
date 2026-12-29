@@ -61,8 +61,17 @@ impl RustCord {
         // (The one you put on yourself here comes before your own.)
         let here = discord::looks::worn(user).map(|w| w.effect).filter(|e| e.0 != 0);
         let sku = here.or_else(|| self.profile_for(user, guild)?.profile_effect())?;
-        let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
-        self.api_get_once(&format!("effect:{sku}"), format!("/collectibles-products/{sku}?locale={locale}"));
+        let key = format!("effect:{sku}");
+        // A bundled effect (one no longer in the shop) is served from here;
+        // anything else is asked of Discord as before.
+        if !self.api_results.contains_key(&key) {
+            if let Some(product) = super::glass::effects::bundled_product(sku) {
+                self.api_results.insert(key, Ok(product));
+            } else {
+                let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
+                self.api_get_once(&format!("effect:{sku}"), format!("/collectibles-products/{sku}?locale={locale}"));
+            }
+        }
         Some(sku)
     }
 

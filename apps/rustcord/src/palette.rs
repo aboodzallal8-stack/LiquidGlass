@@ -315,6 +315,25 @@ pub fn for_white_text(mut c: [u8; 3]) -> [u8; 3] {
 
 const WHITE: [f64; 3] = [0.95047, 1.0, 1.08883];
 
+/// Two colours that go together, taken from a picture's [`scheme`]: the colour
+/// that stands out, and a partner for it. Where the picture's second colour is
+/// too dull or too near the first, the partner is made by turning the first's
+/// hue most of the way round, at a lightness and strength it carries well. So
+/// the pair is always coordinated, whatever the picture.
+pub fn harmonious([_, accent, second, _]: [[u8; 3]; 4]) -> [[u8; 3]; 2] {
+    let (la, lb) = (to_lab(accent), to_lab(second));
+    let chroma = |l: [f64; 3]| l[1].hypot(l[2]);
+    let apart = (la[1] - lb[1]).hypot(la[2] - lb[2]);
+    let partner = if chroma(lb) > 15.0 && apart > 24.0 {
+        second
+    } else {
+        let angle = la[2].atan2(la[1]) + 2.618; // about 150 degrees
+        let c = chroma(la).clamp(34.0, 70.0);
+        from_lab([la[0].clamp(44.0, 72.0), c * angle.cos(), c * angle.sin()])
+    };
+    [accent, partner]
+}
+
 fn to_lab(c: [u8; 3]) -> [f64; 3] {
     let lin = |v: u8| {
         let v = v as f64 / 255.0;

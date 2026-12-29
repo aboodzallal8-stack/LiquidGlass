@@ -123,7 +123,11 @@ pub fn thumb(bytes: &[u8]) -> Result<Thumb, String> {
     let size = [picture.width(), picture.height()];
     let small = picture.thumbnail(THUMB, THUMB).to_rgba8();
     let [w, h] = [small.width() as usize, small.height() as usize];
-    let colours = crate::palette::scheme(small.as_raw(), w, h);
+    let raw = crate::palette::scheme(small.as_raw(), w, h);
+    let [a, b] = crate::palette::harmonious(raw);
+    // The two middle colours are made to go together, so the banner, the swatches
+    // and the profile all share one coordinated pair.
+    let colours = [raw[0], a, b, raw[3]];
     let made = made_banner(&image::DynamicImage::ImageRgba8(small.clone()), colours, 340);
     Ok(Thumb { colours, made: egui::ColorImage::from_rgb([340, 120], made.as_raw()), pixels: egui::ColorImage::from_rgba_unmultiplied([w, h], small.as_raw()), size })
 }

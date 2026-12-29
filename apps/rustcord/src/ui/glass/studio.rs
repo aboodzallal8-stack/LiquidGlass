@@ -135,10 +135,8 @@ pub struct Studio {
     /// What the list is of, to ask for more of it, and how much there is.
     asked: Asked,
     page: u8,
-    /// Wide pictures of the same search: banners for those in the list, and
-    /// which of them goes with each (by the avatar's address). None: nothing.
+    /// Wide pictures of the same search, kept as banners to try by hand.
     pool: Vec<Pic>,
-    paired: HashMap<String, Option<Pic>>,
     /// Pinterest, in a page.
     pub(super) pins: Pins,
     pictures: HashMap<String, Shown>,
@@ -457,7 +455,9 @@ fn fitted(bytes: &[u8], wide: bool) -> Result<Vec<u8>, String> {
 fn banner_of(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let picture = crate::net_images::decode_limited(bytes).map_err(|_| "it isn't a picture".to_owned())?;
     let small = picture.thumbnail(420, 420).to_rgba8();
-    let colours = crate::palette::scheme(small.as_raw(), small.width() as usize, small.height() as usize);
+    let raw = crate::palette::scheme(small.as_raw(), small.width() as usize, small.height() as usize);
+    let [a, b] = crate::palette::harmonious(raw);
+    let colours = [raw[0], a, b, raw[3]];
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgb8(net::made_banner(&picture, colours, 1360)).write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 93)).map_err(|e| e.to_string())?;
     Ok(out.into_inner())
@@ -480,7 +480,6 @@ impl Studio {
         self.started = true;
         (self.asked, self.page) = (Asked::Once, 1);
         self.pool.clear();
-        self.paired.clear();
         self.sees = eyes::here();
     }
 
@@ -497,7 +496,7 @@ impl Studio {
     /// look at both.
     fn unlike(&self, a: Option<&Gist>, b: &Pic) -> f64 {
         let b = self.senses.get(&b.thumb).and_then(Option::as_ref);
-        a.zip(b).map_or(0.0, |(a, b)| 1.4 * f64::from(1.0 - eyes::alike(a, b)))
+        a.zip(b).map_or(0.0, |(a, b)| 1.9 * f64::from(1.0 - eyes::alike(a, b)))
     }
 
     /// What is searched for now, in words: what was typed, else what is in the
@@ -746,7 +745,6 @@ impl Studio {
                     self.ask_wallhaven(jobs, "pool", "anime", None);
                 }
                 self.pool.extend(new);
-                self.paired.retain(|_, p| p.is_some());
                 Vec::new()
             }
             "tall" => {
@@ -794,57 +792,20 @@ impl Studio {
         }
     }
 
-    /// Finds the banner of each set in the list whose avatar is here: its show's
-    /// or one of the pool, the nearest in colour, and not the same for all.
-    fn pair(&mut self) {
-        let here = |p: &Pic| self.known(p);
-        let asking = self.waiting.iter().any(|w| w.split('|').nth(1) == Some("pool"));
-        if self.view != View::Found || asking || !self.pool.iter().all(here) {
-            return;
-        }
-        let pool: Vec<(&Pic, Scheme)> = self.pool.iter().filter_map(|p| Some((p, self.colours(p)?))).collect();
-        let mut used: HashMap<String, u32> = HashMap::new();
-        for p in self.paired.values().flatten() {
-            *used.entry(p.full.clone()).or_default() += 1;
-        }
-        let mut new = Vec::new();
-        for s in self.found.iter().filter(|s| s.banner.as_ref().is_none_or(here)) {
-            let Some((avatar, colours)) = s.avatar.as_ref().filter(|a| here(a)).and_then(|a| Some((a, self.colours(a)?))) else { continue };
-            let sense = self.senses.get(&avatar.thumb).and_then(Option::as_ref);
-            if self.paired.contains_key(&avatar.full) {
-                continue;
-            }
-            let own = s.banner.iter().filter_map(|b| Some((b, self.colours(b)?)));
-            let score = |c: Scheme, k: f64, p: &Pic| crate::palette::apart(colours, c) * k + self.unlike(sense, p) + 0.12 * f64::from(used.get(&p.full).copied().unwrap_or(0));
-            let all = own.map(|(p, c)| (score(c, 0.55, p), p)).chain(pool.iter().map(|(p, c)| (score(*c, 1.0, p), *p)));
-            let best = all.filter(|(_, p)| p.full != avatar.full).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1.clone());
-            if let Some(b) = &best {
-                *used.entry(b.full.clone()).or_default() += 1;
-            }
-            new.push((avatar.full.clone(), best));
-        }
-        self.paired.extend(new);
-    }
-
-    /// `set` with the banner that was found for it. (One that was saved, or put
-    /// together by hand, stays as it is.)
-    fn dressed(&self, set: &Set) -> Set {
-        let Some(avatar) = set.avatar.as_ref().filter(|_| self.view == View::Found && !set.chosen) else { return set.clone() };
-        let banner = self.paired.get(&avatar.full).cloned().flatten();
-        Set { chosen: banner.is_some(), banner, ..set.clone() }
-    }
-
-    /// The same, with other banners to go through: its shows', then the nearest
-    /// of the pool.
+    /// A set that was opened, with more banners to try by hand: its shows' (if
+    /// any) and the nearest of the pool, each like it in colour and in what it
+    /// is of. The one shown stays the banner made of the picture until the
+    /// person picks another.
     fn opened(&self, set: &Set) -> Set {
-        let mut set = self.dressed(set);
+        let mut set = set.clone();
         if let Some(colours) = self.set_colours(&set) {
             let sense = set.avatar.as_ref().and_then(|a| self.senses.get(&a.thumb)).and_then(Option::as_ref);
-            let mut near: Vec<(f64, &Pic)> = self.pool.iter().filter_map(|p| Some((crate::palette::apart(colours, self.colours(p)?) + self.unlike(sense, p), p))).collect();
+            let mut near: Vec<(f64, &Pic)> = self.pool.iter().filter(|p| !set.options.contains(p)).filter_map(|p| Some((crate::palette::apart(colours, self.colours(p)?) + self.unlike(sense, p), p))).collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
             set.options.extend(near.into_iter().take(12).map(|n| n.1.clone()));
         }
-        set
+        // (The picture's own banner blends best, so it is what is shown first.)
+        Set { banner: None, chosen: true, ..set }
     }
 
     /// The pictures that are needed whatever is in sight: all of a list that is
@@ -881,8 +842,7 @@ impl Studio {
     fn complete(&self) -> Option<Set> {
         let mine = self.mine.as_ref()?;
         let options: Vec<Pic> = self.found.iter().filter(|s| self.settled && s.avatar.is_none()).filter_map(|s| s.banner.clone()).take(12).collect();
-        let banner = options.first().cloned();
-        Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), avatar: None, chosen: banner.is_some(), banner, options })
+        Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), avatar: None, chosen: true, banner: None, options })
     }
 
     /// A picture of yours: it is looked at first, if it can be, then a set is
@@ -968,7 +928,6 @@ impl RustCord {
                     // (All that is shown is looked at now.)
                     studio.model = None;
                     studio.pictures.clear();
-                    studio.paired.clear();
                     studio.sees = true;
                     if let Some(m) = &studio.mine {
                         jobs.push(Job::Look(m.jpeg.clone()));
@@ -1171,12 +1130,9 @@ impl RustCord {
                 jobs.extend(studio.begin("Recommended for you", Asked::Recommended));
             }
             for (i, (name, shelf, words)) in SHELVES.iter().enumerate() {
+                // A category always brings its pictures here, never a website.
+                let _ = (shelf, words);
                 if small(name).show(ui, t).clicked() {
-                    if shelf::get(|s| s.place) == Place::Pinterest {
-                        let words = if matches!(shelf, Shelf::Colour(_)) { format!("{name} {words}") } else { (*words).to_owned() };
-                        studio.pins.show(pins::search_page(&words, false), false);
-                        continue;
-                    }
                     jobs.extend(studio.begin(name, Asked::Shelf(i)));
                 }
             }
@@ -1205,7 +1161,6 @@ impl RustCord {
             View::Favourites => shelf::get(|s| s.sets.clone()),
             View::Seen => shelf::get(|s| s.seen.clone()),
         };
-        studio.pair();
         let mut wanted = studio.wanted(&list);
         let mut use_it = None;
         if let Some(open) = studio.open.clone() {
@@ -1429,9 +1384,6 @@ fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set, wanted: &mut Vec<Str
     if !ui.is_rect_visible(rect) {
         return false;
     }
-    // (Its banner is being looked for: not the made one until then.)
-    let looking = studio.view == View::Found && set.avatar.as_ref().is_some_and(|a| !studio.paired.contains_key(&a.full));
-    let set = &studio.dressed(set);
     wanted.extend(set.banner.iter().map(|p| p.thumb.clone()));
     let of = |p: &Option<Pic>| p.as_ref().and_then(|p| studio.pictures.get(&p.thumb));
     let (avatar, banner) = (of(&set.avatar), of(&set.banner));
@@ -1443,10 +1395,16 @@ fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set, wanted: &mut Vec<Str
     p.rect_filled(rect, 12.0, dark.lerp_to_gamma(main, if r.hovered() { 0.34 } else { 0.22 }));
     let top = rect.with_max_y(rect.top() + 78.0);
     let corners = egui::Rounding { nw: 12.0, ne: 12.0, sw: 0.0, se: 0.0 };
-    match banner {
-        Some(Shown::Here { texture, size, .. }) => cover(ui, top, corners, texture.id(), *size, false),
-        _ => match avatar {
-            Some(Shown::Here { made, .. }) if !looking => cover(ui, top, corners, made.id(), [340, 120], false),
+    // The banner is always made of the avatar (yours, in a set without one), so
+    // it is never a stranger pasted on top; a banner-only set shows its picture.
+    let made = match avatar {
+        Some(Shown::Here { made, .. }) => Some((made.id(), [340, 120])),
+        _ => mine.map(|m| (m.made.id(), [340, 120])),
+    };
+    match made {
+        Some((id, size)) => cover(ui, top, corners, id, size, false),
+        None => match banner {
+            Some(Shown::Here { texture, size, .. }) => cover(ui, top, corners, texture.id(), *size, false),
             _ => drop(p.rect_filled(top, corners, main.gamma_multiply(0.8))),
         },
     }
@@ -1501,9 +1459,8 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
     // (Yours, in a set without one.)
     let mine = studio.mine.as_ref().filter(|_| set.avatar.is_none()).map(|m| (m.texture.id(), m.size, m.made.id()));
     let avatar: Option<Held> = here(&set.avatar).or(mine);
-    // (Banners for your picture are still being compared: not the made one until then.)
-    let looking = set.avatar.is_none() && set.banner.is_none() && !studio.settled && matches!(studio.asked, Asked::Mine { banners: true });
-    let banner = here(&set.banner).map(|b| (b.0, b.1)).or(avatar.filter(|_| !looking).map(|a| (a.2, [340, 120])));
+    // The made-of-avatar banner is shown unless another was picked by hand.
+    let banner = set.banner.as_ref().filter(|_| set.chosen).and_then(|_| here(&set.banner)).map(|b| (b.0, b.1)).or(avatar.map(|a| (a.2, [340, 120])));
     let colours = studio.set_colours(set);
     let palette = colours.unwrap_or([[16, 17, 24], [60, 64, 90], [90, 96, 130], [225, 228, 238]]);
     let mood = model::moods_for(palette[1])[0].0;
@@ -1561,7 +1518,7 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
                     if small("Find similar").enabled(ready).show(ui, t).clicked() {
                         jobs.extend(similar(studio, set, colours));
                     }
-                    if small("Another banner").enabled(!set.options.is_empty() && avatar.is_some()).show(ui, t).clicked() {
+                    if small("Another banner").enabled(!set.options.is_empty()).show(ui, t).clicked() {
                         studio.open = Some(next_banner(set));
                     }
                     if small("Banner from Pinterest").enabled(avatar.is_some()).show(ui, t).clicked() {
@@ -1573,9 +1530,7 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
                     close = small("Close").show(ui, t).clicked();
                 });
                 ui.label(RichText::new(trf("Falling shapes that go with it: {name}", &[("name", &tr(mood))])).size(12.5).color(t.text_muted));
-                if looking {
-                    note(ui, t, "Looking for banners that go with it…");
-                } else if set.banner.is_none() {
+                if set.banner.is_none() {
                     note(ui, t, "The banner is made of the picture itself, so that it goes with it.");
                 }
                 for (what, pic) in [("Avatar", &set.avatar), ("Banner", &set.banner)] {
@@ -1615,9 +1570,10 @@ fn similar(studio: &mut Studio, set: &Set, colours: Option<Scheme>) -> Vec<Job> 
 
 /// The banner after this one, and round again.
 fn next_banner(set: &Set) -> Set {
-    let now = set.banner.as_ref().and_then(|b| set.options.iter().position(|o| o == b));
-    let next = set.options.get(now.map_or(0, |i| (i + 1) % set.options.len()));
-    Set { banner: next.cloned(), chosen: next.is_some(), ..set.clone() }
+    // The made-of-picture banner is the first choice; then each option; and round.
+    let slots: Vec<Option<&Pic>> = std::iter::once(None).chain(set.options.iter().map(Some)).collect();
+    let now = slots.iter().position(|slot| slot.map(|p| &p.full) == set.banner.as_ref().map(|p| &p.full)).unwrap_or(0);
+    Set { banner: slots[(now + 1) % slots.len()].cloned(), chosen: true, ..set.clone() }
 }
 
 #[cfg(test)]
@@ -1684,7 +1640,21 @@ mod tests {
     }
 
     #[test]
-    fn a_banner_is_another_picture_that_goes_with_the_avatar() {
+    fn a_set_keeps_the_banner_made_of_its_picture_and_can_try_others() {
+        let pic = |n: &str| Pic { thumb: n.into(), full: n.into(), ..Pic::default() };
+        let set = Set { avatar: Some(pic("red")), banner: None, options: vec![pic("show"), pic("wine")], ..Set::default() };
+        // The made-of-picture banner comes first (no banner picked), then each option, and round.
+        let a = next_banner(&set);
+        assert_eq!(a.banner.as_ref().map(|b| b.full.as_str()), Some("show"));
+        let b = next_banner(&a);
+        assert_eq!(b.banner.as_ref().map(|b| b.full.as_str()), Some("wine"));
+        assert_eq!(next_banner(&b).banner, None);
+        // A set with no options only has the made one.
+        assert_eq!(next_banner(&Set { avatar: Some(pic("red")), ..Set::default() }).banner, None);
+    }
+
+    #[test]
+    fn the_list_is_put_in_the_order_of_colours_and_what_is_far_goes_last() {
         let ctx = egui::Context::default();
         let mut s = Studio::default();
         let pic = |n: &str| Pic { thumb: n.into(), full: n.into(), ..Pic::default() };
@@ -1693,34 +1663,9 @@ mod tests {
             s.pictures.insert(n.into(), Shown::Here { texture: t(), size: [1, 1], colours: crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1), made: t() });
         };
         here("red", [210, 40, 50]);
-        here("pink", [220, 50, 60]);
-        here("wine", [170, 30, 60]);
-        here("rose", [180, 34, 62]);
         here("green", [40, 170, 70]);
-        let set = |a: &str, b: Option<&str>| Set { avatar: Some(pic(a)), banner: b.map(pic), ..Set::default() };
-        s.found = vec![set("red", Some("green")), set("pink", None), set("still coming", None)];
-        s.pool = vec![pic("wine"), pic("red"), pic("rose"), pic("late")];
-        s.pair();
-        assert!(s.paired.is_empty(), "not all banners are here yet");
-        s.pictures.insert("late".into(), Shown::Gone(String::new()));
-        s.pair();
-        let of = |s: &Studio, i: usize| s.dressed(&s.found[i]).banner.map(|b| b.full);
-        // Neither its show's, which is in other colours, nor itself; and each its own.
-        let both = [of(&s, 0).unwrap(), of(&s, 1).unwrap()];
-        assert!(!both.contains(&"green".to_owned()) && both[0] != "red" && both[0] != both[1], "{both:?}");
-        assert_eq!(of(&s, 2), None);
-        // Others can be gone through by hand, and round again.
-        let mut open = s.opened(&s.found[0]);
-        assert_eq!(open.options.len(), 3);
-        let first = open.banner.clone();
-        for _ in 0..3 {
-            open = next_banner(&open);
-        }
-        assert_eq!(open.banner, first);
-        assert!(next_banner(&set("red", None)).banner.is_none());
-
-        // In the order of colours, once all are here; what isn't near goes last.
-        s.found = vec![set("red", None), set("green", None), set("gone", None)];
+        let set = |a: &str| Set { avatar: Some(pic(a)), ..Set::default() };
+        s.found = vec![set("red"), set("green"), set("gone")];
         s.near = Some(crate::palette::scheme(&[30, 180, 60, 255], 1, 1));
         s.page = 1;
         s.settle();

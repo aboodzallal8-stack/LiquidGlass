@@ -13,8 +13,24 @@ use crate::ui::settings::note;
 use discord::commerce::{Shop, ShopProduct};
 use discord::looks::Worn;
 use discord::model::{AvatarDecoration, Collectibles, Id as Sku, Nameplate, User};
-use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Rect, RichText, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Rect, RichText, Sense, Stroke, TextEdit, Ui};
+use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::OnceLock;
+
+/// Every profile effect Discord has had, bundled so the ones no longer in the
+/// shop can still be worn (built from the community-kept list; see
+/// THIRD_PARTY_NOTICES.md). Shaped like a `/collectibles-products` answer.
+fn catalog() -> &'static Vec<Value> {
+    static ALL: OnceLock<Vec<Value>> = OnceLock::new();
+    ALL.get_or_init(|| serde_json::from_str(include_str!("../../../assets/glass/effects.json")).unwrap_or_default())
+}
+
+/// The bundled effect `sku` as a product the effect player can read.
+pub(crate) fn bundled_product(sku: Sku) -> Option<Value> {
+    let want = sku.0.to_string();
+    catalog().iter().find(|e| e["sku_id"].as_str() == Some(&want)).cloned()
+}
 
 /// As the shop counts them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -47,6 +63,15 @@ fn things(shop: &Shop, kind: Kind) -> Vec<Thing<'_>> {
         p.variants.iter().for_each(|v| add(v, kind, seen, out));
     }
     let (mut seen, mut out) = (HashSet::new(), Vec::new());
+    if kind == Kind::Effect {
+        for e in catalog() {
+            if let Some(sku) = e["sku_id"].as_str().and_then(|s| s.parse().ok()).map(Sku) {
+                if sku.0 != 0 && seen.insert(sku) {
+                    out.push(Thing { sku, name: e["title"].as_str().unwrap_or_default(), asset: "", palette: "", picture: e["thumbnailPreviewSrc"].as_str() });
+                }
+            }
+        }
+    }
     shop.categories.iter().flat_map(|c| &c.products).for_each(|p| add(p, kind, &mut seen, &mut out));
     out
 }
@@ -81,7 +106,13 @@ impl RustCord {
 pub(super) fn page(ui: &mut Ui, t: &Theme, e: &mut Effects, shop: &Option<Result<Shop, String>>, me: Option<&User>) -> (bool, bool) {
     let before = e.clone();
     super::control::subheading(ui, t, "Discord's effects on me");
-    note(ui, t, "Try on what Discord's shop has. Only you see it, on this computer: others see you as before.");
+    note(ui, t, "Try on anything from Discord's shop. Only you see it, on this computer: others see you as before. Every profile effect is here, past and present; frames and nameplates are what the shop has now.");
+    ui.add_space(6.0);
+    let qid = egui::Id::new("glass_effects_query");
+    let mut query: String = ui.data(|d| d.get_temp(qid).unwrap_or_default());
+    if ui.add(TextEdit::singleline(&mut query).hint_text(tr("Search")).desired_width(260.0).char_limit(40).margin(vec2(10.0, 7.0))).changed() {
+        ui.data_mut(|d| d.insert_temp(qid, query.clone()));
+    }
     ui.add_space(6.0);
     let id = egui::Id::new("glass_effects_kind");
     let mut kind = ui.data(|d| d.get_temp::<u8>(id)).map_or(Kind::default(), |k| KINDS[usize::from(k) % KINDS.len()].0);
@@ -105,7 +136,11 @@ pub(super) fn page(ui: &mut Ui, t: &Theme, e: &mut Effects, shop: &Option<Result
     });
     ui.add_space(8.0);
     match shop {
-        Some(Ok(shop)) => grid(ui, t, e, kind, &things(shop, kind), me),
+        Some(Ok(shop)) => {
+            let q = query.trim().to_lowercase();
+            let all: Vec<Thing> = things(shop, kind).into_iter().filter(|th| q.is_empty() || th.name.to_lowercase().contains(&q)).collect();
+            grid(ui, t, e, kind, &all, me);
+        }
         Some(Err(why)) => drop(ui.label(RichText::new(tr(why)).size(12.5).color(t.danger))),
         None => note(ui, t, "Getting Discord's shop…"),
     }
@@ -187,15 +222,19 @@ mod tests {
                 "variants": [{ "name": "Blue", "items": [{ "type": 2, "sku_id": "7", "asset": "nameplates/a/", "palette": "sky" }] }] }] },
         ] })).unwrap();
         let of = |k| things(&shop, k).iter().map(|t| t.sku.0).collect::<Vec<_>>();
-        assert_eq!((of(Kind::Decoration), of(Kind::Effect), of(Kind::Plate)), (vec![5], vec![6], vec![7]));
+        assert_eq!((of(Kind::Decoration), of(Kind::Plate)), (vec![5], vec![7]));
+        // Effects are the whole bundled catalogue, with the shop's own added.
+        let effects = of(Kind::Effect);
+        assert!(effects.len() > 60 && effects.contains(&6) && !bundled_product(Sku(6)).is_some());
+        assert!(bundled_product(Sku(effects[0])).is_some());
         let mut e = Effects::default();
         for kind in [Kind::Decoration, Kind::Effect, Kind::Plate] {
             let all = things(&shop, kind);
             put(&mut e, kind, all.first());
             assert!(on(&e, kind, &all[0]));
         }
-        assert_eq!((e.decoration.as_str(), e.effect, e.plate.as_str(), e.palette.as_str()), ("a_fox", 6, "nameplates/a/", "sky"));
+        assert_eq!((e.decoration.as_str(), e.effect, e.plate.as_str(), e.palette.as_str()), ("a_fox", effects[0], "nameplates/a/", "sky"));
         put(&mut e, Kind::Plate, None);
-        assert!(e.plate.is_empty() && e.palette.is_empty() && e.effect == 6);
+        assert!(e.plate.is_empty() && e.palette.is_empty() && e.effect == effects[0]);
     }
 }

@@ -38,16 +38,16 @@ pub struct Shelf {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Place {
-    #[default]
     Pinterest,
-    /// AniList, Wallhaven and Openverse.
+    /// AniList, Wallhaven and Openverse, shown here.
+    #[default]
     Web,
     /// A folder of this computer.
     Here,
 }
 
 impl Place {
-    pub const ALL: [(Self, &'static str); 3] = [(Self::Pinterest, "Pinterest"), (Self::Web, "Other sites"), (Self::Here, "My computer")];
+    pub const ALL: [(Self, &'static str); 3] = [(Self::Web, "Here"), (Self::Pinterest, "Pinterest"), (Self::Here, "My computer")];
 }
 
 impl Default for Shelf {
