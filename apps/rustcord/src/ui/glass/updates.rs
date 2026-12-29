@@ -3,7 +3,8 @@
 //!
 //! An update is one file: a signature, a line about it, and the program as
 //! zstd, either whole or only what differs from the version before. It comes
-//! from a file on this computer or from the releases of a GitHub repository.
+//! from a file on this computer or from a GitHub repository: its releases, or its
+//! branch `updates`, whose `latest.json` lists them as GitHub lists releases.
 //! It is installed only when the signature is LiquidGlass's (see [`KEY`]), the
 //! program that comes out has the SHA-256 that was signed, and that program
 //! starts. The settings are saved before, and the old program stays beside the
@@ -25,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "2.1.0";
+pub const VERSION: &str = "2.2.0";
 pub const BUILD: u32 = 20_261_229;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
@@ -37,7 +38,10 @@ const SYSTEM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64"
 const MOST_FILE: usize = 300 << 20;
 const MOST_PROGRAM: u64 = 600 << 20;
 
-const NOTES: [(&str, &[&str]); 3] = [
+const NOTES: [(&str, &[&str]); 6] = [
+    ("2.2.0", &["The settings look as they did before, with everything new still in them"]),
+    ("2.1.2", &["The colours of your picture come first on the page of colours, with five sets that go with them"]),
+    ("2.1.1", &["Updates arrive without anything to press, and RustCord says so once they are in"]),
     (
         "2.1.0",
         &[
@@ -48,7 +52,7 @@ const NOTES: [(&str, &[&str]); 3] = [
             "Pinterest opens inside, with your own sign-in: press a picture and its set is made",
             "Colours are taken from the picture as the eye sees them",
             "Shapes shine and shoot down like stars, 12 new ones, and a neon style",
-            "Every part has its picture, and the settings are on cards that say what they do",
+            "Every part has its picture",
         ],
     ),
     (
@@ -123,11 +127,13 @@ struct Kept {
     auto: bool,
     beta: bool,
     history: Vec<(String, String)>,
+    /// The version that ran last, to say so when a new one does.
+    ran: String,
 }
 
 impl Default for Kept {
     fn default() -> Self {
-        Self { repo: String::new(), auto: true, beta: false, history: Vec::new() }
+        Self { repo: String::new(), auto: true, beta: false, history: Vec::new(), ran: String::new() }
     }
 }
 
@@ -366,8 +372,18 @@ pub async fn run(client: &reqwest::Client, step: Step, em: &Emitter) {
     let bytes = match step {
         Step::Look { repo, beta } => {
             let found = async {
-                let releases = net::read(net::get(client, &format!("https://api.github.com/repos/{repo}/releases?per_page=15")), 4 << 20, |_| {}).await?;
-                let releases = serde_json::from_slice(&releases).map_err(|_| "its answer can't be read".to_owned())?;
+                let list = async |url: String| -> Result<Vec<serde_json::Value>, String> {
+                    let answer = net::read(net::get(client, &url), 4 << 20, |_| {}).await?;
+                    serde_json::from_slice(&answer).map_err(|_| "its answer can't be read".to_owned())
+                };
+                let branch = list(format!("https://raw.githubusercontent.com/{repo}/updates/latest.json")).await;
+                let releases = list(format!("https://api.github.com/repos/{repo}/releases?per_page=15")).await;
+                // (Either is enough.)
+                let releases = serde_json::Value::Array(match (branch, releases) {
+                    (Ok(a), Ok(b)) => [a, b].concat(),
+                    (Ok(a), Err(_)) | (Err(_), Ok(a)) => a,
+                    (Err(_), Err(e)) => return Err(e),
+                });
                 let mine = tokio::task::spawn_blocking(|| program().and_then(|p| std::fs::read(p).ok()).map(|b| hex_of(&b)).unwrap_or_default()).await.unwrap_or_default();
                 Ok(offer(&releases, beta, &mine))
             };
@@ -418,6 +434,14 @@ impl RustCord {
     pub(super) fn glass_look_for_updates(&mut self) {
         let u = &mut self.glass.updates;
         let kept = u.file.get_or_insert_with(Kept::read);
+        if kept.ran != VERSION {
+            let new = !std::mem::replace(&mut kept.ran, VERSION.to_owned()).is_empty();
+            kept.write();
+            if new {
+                self.toast(trf("LiquidGlass was updated to {version}. What is new: LiquidGlass → Updates.", &[("version", &VERSION)]), false);
+                return;
+            }
+        }
         let last = *u.looked.get_or_insert_with(std::time::Instant::now);
         let due = last.elapsed() > Duration::from_secs(if matches!(u.state, State::Quiet) { 60 } else { 6 * 3600 });
         if !due || !kept.auto || !matches!(u.state, State::Quiet | State::Newest | State::Failed(_)) {

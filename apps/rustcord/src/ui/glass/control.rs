@@ -69,32 +69,6 @@ impl Tab {
     fn name(self) -> &'static str {
         Self::ALL.iter().flat_map(|g| g.1).find(|p| p.0 == self).map_or("", |p| p.1)
     }
-
-    fn glyph(self) -> &'static str {
-        Self::ALL.iter().flat_map(|g| g.1).find(|p| p.0 == self).map_or("", |p| p.2)
-    }
-
-    /// What the page is for, in one sentence, and the colour it is known by.
-    fn about(self) -> (&'static str, [u8; 3]) {
-        match self {
-            Tab::Overview => ("Start here: press what you want to change.", [90, 110, 240]),
-            Tab::Colours => ("One colour, one picture or a ready set, for all of RustCord.", [235, 80, 150]),
-            Tab::Glass => ("How clear or how frosted the glass is.", [60, 160, 220]),
-            Tab::Light => ("The light on the glass: its edges, its reflections and its glow.", [235, 175, 50]),
-            Tab::Shapes => ("What falls through RustCord, how it looks and how fast.", [70, 180, 110]),
-            Tab::Parts => ("Press the picture of a part to give it a look of its own.", [150, 105, 230]),
-            Tab::Motion => ("How things move, open and close.", [240, 120, 60]),
-            Tab::Calls => ("People's tiles in a call, and what is around who talks.", [50, 175, 120]),
-            Tab::Sound => ("How others hear you: an echo, a louder voice, and a test of both.", [225, 75, 95]),
-            Tab::Profile => ("Your card, its colours and its badges. Only you see these.", [120, 90, 235]),
-            Tab::Studio => ("Find a picture; its banner and colours are made to go with it.", [230, 60, 110]),
-            Tab::Mentions => ("How your name looks where somebody mentions you.", [240, 155, 45]),
-            Tab::Presets => ("Whole looks in one press: ready ones, and those you saved.", [60, 145, 235]),
-            Tab::Themes => ("Colours out of a theme from a website.", [95, 125, 160]),
-            Tab::Performance => ("If RustCord is slow, choose the lighter ones here.", [110, 120, 140]),
-            Tab::Updates => ("New versions come here by themselves.", [55, 170, 90]),
-        }
-    }
 }
 
 include!("search.rs");
@@ -126,77 +100,10 @@ pub fn found(ui: &Ui, label: &str, rect: Rect) {
     ui.ctx().request_repaint();
 }
 
-/// The card that is being filled: where its fill goes once its end is known.
-type Card = (egui::layers::ShapeIdx, egui::Pos2, f32);
-
-fn card_id() -> Id {
-    Id::new("glass_card")
-}
-
-/// Room around what is in a card.
-const PAD: f32 = 14.0;
-
-/// What comes from here to [`end_card`] is on a card of its own.
-pub(super) fn start_card(ui: &mut Ui) {
-    ui.add_space(PAD);
-    let at = ui.cursor().min;
-    let shape = ui.painter().add(egui::Shape::Noop);
-    let width = ui.available_width();
-    ui.data_mut(|d| d.insert_temp::<Card>(card_id(), (shape, at, width)));
-}
-
-pub(super) fn end_card(ui: &mut Ui) {
-    let Some((shape, at, width)) = ui.data(|d| d.get_temp::<Card>(card_id())) else { return };
-    ui.data_mut(|d| d.remove::<Card>(card_id()));
-    let bottom = ui.min_rect().bottom();
-    // (Nothing in it: the page's first heading starts one of its own.)
-    if bottom - at.y < 6.0 {
-        return;
-    }
-    let rect = Rect::from_min_max(at - vec2(PAD, PAD), pos2(at.x + width + PAD, bottom + PAD));
-    ui.painter().set(shape, egui::epaint::RectShape::new(rect, 14.0, overlay(0.055), Stroke::new(1.0_f32, overlay(0.05))));
-    ui.add_space(PAD + 12.0);
-}
-
 pub(super) fn subheading(ui: &mut Ui, t: &Theme, title: &str) {
-    end_card(ui);
-    start_card(ui);
     let top = ui.cursor().min;
-    ui.label(RichText::new(tr(title)).font(bold_font(16.0)).color(t.header_primary));
-    ui.add_space(6.0);
+    crate::ui::settings::subheading(ui, t, title);
     found(ui, title, Rect::from_min_max(top, pos2(top.x + ui.available_width(), ui.min_rect().bottom())));
-}
-
-/// Settings most people never need, behind one row. (Open while one of them is
-/// being searched for.)
-fn more(ui: &mut Ui, t: &Theme, id: &str, add: impl FnOnce(&mut Ui)) {
-    let id = Id::new(("glass_more", id));
-    let sought = ui.data(|d| d.get_temp::<Sought>(sought())).is_some();
-    let mut open = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) || sought;
-    ui.add_space(8.0);
-    if Button::secondary(if open { "Fewer settings ▴" } else { "More settings ▾" }).size(Size::Sm).show(ui, t).clicked() {
-        open = !open;
-    }
-    ui.data_mut(|d| d.insert_temp(id, open));
-    if open {
-        ui.add_space(8.0);
-        add(ui);
-    }
-}
-
-/// A page's icon on its colour, as big as `side`.
-fn page_icon(p: &egui::Painter, at: egui::Pos2, side: f32, tab: Tab) {
-    let c = rgb(tab.about().1);
-    let rect = Rect::from_center_size(at, vec2(side, side));
-    p.rect_filled(rect, side * 0.28, c);
-    p.rect_filled(rect.with_max_y(at.y), egui::Rounding { nw: side * 0.28, ne: side * 0.28, sw: 0.0, se: 0.0 }, Color32::from_white_alpha(26));
-    let glyph = tab.glyph();
-    if glyph.is_empty() {
-        for (x, y, c) in [(0.0, -0.14, [255, 235, 110]), (-0.16, 0.13, [140, 255, 200]), (0.16, 0.13, [150, 200, 255])] {
-            p.circle_filled(at + vec2(x, y) * side, side * 0.17, rgb(c));
-        }
-    }
-    p.text(at, Align2::CENTER_CENTER, glyph, icon_font(side * 0.60), Color32::WHITE);
 }
 
 /// What the page `tab` sets (`part`: the one shown on "Every part"), back to
@@ -301,8 +208,8 @@ fn keep_shot(name: &str, shot: &egui::ColorImage) -> Option<()> {
     small.save_with_format(file, image::ImageFormat::Png).map_err(|e| log::warn!("liquid glass: a preset's picture wasn't kept: {e}")).ok()
 }
 
-const SIZE: egui::Vec2 = vec2(1020.0, 740.0);
-const NAV: f32 = 214.0;
+const SIZE: egui::Vec2 = vec2(960.0, 700.0);
+const NAV: f32 = 196.0;
 const PREVIEW: f32 = 148.0;
 
 fn percent(v: f32) -> String {
@@ -490,6 +397,18 @@ fn bar(ui: &mut Ui, t: &Theme, icon: &str, text: &str, progress: f32, color: Col
 
 /// One colour, and everything in colours that go with it.
 fn everything(ui: &mut Ui, t: &Theme, look: &Look, picture: Option<[model::Rgb; 4]>) {
+    // (First, with what goes with it: the colours most people come here for.)
+    subheading(ui, t, "From your picture");
+    let mut picked = None;
+    match picture {
+        Some(own) => {
+            let mut all = vec![("Your picture", own)];
+            all.extend(model::matches(own[1]).into_iter().take(3));
+            all.extend(model::matches(own[2]).into_iter().take(2));
+            picked = palettes(ui, t, &all, look.background.colors);
+        }
+        None => note(ui, t, "Its colours are known once your profile has been open."),
+    }
     subheading(ui, t, "One colour for everything");
     note(ui, t, "The glass, its light, the backgrounds, calls, who talks, mentions and your profile all follow. Undo is above.");
     let seed = Id::new("glass_seed");
@@ -499,17 +418,12 @@ fn everything(ui: &mut Ui, t: &Theme, look: &Look, picture: Option<[model::Rgb; 
         super::picker::ask(ui, Ask::Paint(model::matches(c)[0].1));
     }
     subheading(ui, t, "Goes well with it");
-    let mut picked = palettes(ui, t, &model::matches(c), look.background.colors);
+    picked = picked.or(palettes(ui, t, &model::matches(c), look.background.colors));
     subheading(ui, t, "Shapes that match");
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         moods(ui, t, look.background.colors[1], 4);
     });
-    subheading(ui, t, "From your picture");
-    match picture {
-        Some(colors) => picked = picked.or(palettes(ui, t, &[("Your picture", colors)], look.background.colors)),
-        None => note(ui, t, "Its colours are known once your profile has been open."),
-    }
     subheading(ui, t, "Ready colours for everything");
     picked = picked.or(palettes(ui, t, &model::PALETTES, look.background.colors));
     subheading(ui, t, "Colour library");
@@ -526,8 +440,8 @@ fn everything(ui: &mut Ui, t: &Theme, look: &Look, picture: Option<[model::Rgb; 
 }
 
 /// A row of the list on the left. True when clicked.
-fn nav_row(ui: &mut Ui, t: &Theme, width: f32, glyph: Option<Tab>, name: &str, under: Option<&str>, here: bool) -> bool {
-    let (row, r) = ui.allocate_exact_size(vec2(width, if under.is_some() { 40.0 } else { 34.0 }), Sense::click());
+fn nav_row(ui: &mut Ui, t: &Theme, width: f32, glyph: Option<&str>, name: &str, under: Option<&str>, here: bool) -> bool {
+    let (row, r) = ui.allocate_exact_size(vec2(width, if under.is_some() { 40.0 } else { 31.0 }), Sense::click());
     if here || r.hovered() {
         ui.painter().rect_filled(row, 8.0, if here { t.bg_selected } else { t.bg_hover });
     }
@@ -536,9 +450,15 @@ fn nav_row(ui: &mut Ui, t: &Theme, width: f32, glyph: Option<Tab>, name: &str, u
     }
     let c = if here { t.header_primary } else { t.interactive_normal };
     let p = ui.painter().with_clip_rect(row);
-    let left = row.left() + if glyph.is_some() { 42.0 } else { 10.0 };
-    if let Some(tab) = glyph {
-        page_icon(&p, row.left_center() + vec2(22.0, 0.0), 24.0, tab);
+    let left = row.left() + if glyph.is_some() { 38.0 } else { 10.0 };
+    if let Some(glyph) = glyph {
+        let at = row.left_center() + vec2(20.0, 0.0);
+        if glyph.is_empty() {
+            for (x, y, c) in [(0.0, -3.5, [255, 90, 90]), (-4.0, 3.5, [90, 210, 130]), (4.0, 3.5, [90, 140, 255])] {
+                p.circle_filled(at + vec2(x, y), 4.2, rgb(c));
+            }
+        }
+        p.text(at, Align2::CENTER_CENTER, glyph, icon_font(16.0), c);
     }
     let lift = if under.is_some() { 8.0 } else { 0.0 };
     p.text(pos2(left, row.center().y - lift), Align2::LEFT_CENTER, name, medium(14.0), c);
@@ -916,8 +836,8 @@ impl RustCord {
                     for (group, pages) in Tab::ALL {
                         let (row, _) = ui.allocate_exact_size(vec2(list.width() - 8.0, 26.0), Sense::hover());
                         ui.painter().text(row.left_bottom() + vec2(8.0, -5.0), Align2::LEFT_BOTTOM, tr(group), medium(11.5), t.text_muted);
-                        for (tab, name, _) in pages {
-                            if nav_row(ui, &t, list.width() - 8.0, Some(*tab), tr(name), None, self.glass.tab == *tab) {
+                        for (tab, name, glyph) in pages {
+                            if nav_row(ui, &t, list.width() - 8.0, Some(glyph), tr(name), None, self.glass.tab == *tab) {
                                 go = Some((*tab, None));
                             }
                         }
@@ -977,20 +897,7 @@ impl RustCord {
             }
             let height = ui.available_height();
             crate::ui::scroll::vertical().id_salt(("glass_page", self.glass.tab as u8)).max_height(height).auto_shrink([false, false]).show(&mut ui, |ui| {
-                Frame::none().inner_margin(Margin { left: PAD, right: 12.0 + PAD, top: 4.0, bottom: 20.0 }).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let tab = self.glass.tab;
-                    // (Its icon, its name, and what it is for.)
-                    if !(tab == Tab::Studio && self.glass.studio.pins.open) {
-                        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-                        page_icon(ui.painter(), row.left_center() + vec2(6.0, 0.0), 38.0, tab);
-                        ui.painter().text(row.left_center() + vec2(36.0, -10.0), Align2::LEFT_CENTER, tr(tab.name()), bold_font(20.0), t.header_primary);
-                        ui.painter().text(row.left_center() + vec2(36.0, 12.0), Align2::LEFT_CENTER, tr(tab.about().0), FontId::proportional(13.5), t.header_secondary);
-                    }
-                    start_card(ui);
-                    self.glass_page(ui, &t);
-                    end_card(ui);
-                });
+                Frame::none().inner_margin(Margin { left: 0.0, right: 12.0, top: 0.0, bottom: 16.0 }).show(ui, |ui| self.glass_page(ui, &t));
             });
         });
         if master != on {
@@ -1055,35 +962,6 @@ impl RustCord {
         let mut changed = false;
         match self.glass.tab {
             Tab::Overview => {
-                let mut go = None;
-                const START: [(Tab, &str); 6] = [
-                    (Tab::Presets, "Choose a ready look"),
-                    (Tab::Colours, "Colours from my picture"),
-                    (Tab::Studio, "Find a picture and its set"),
-                    (Tab::Shapes, "Shapes that fall"),
-                    (Tab::Calls, "What is around who talks"),
-                    (Tab::Sound, "Echo and a louder voice"),
-                ];
-                let width = (ui.available_width() - 20.0) / 3.0;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                    for (tab, name) in START {
-                        let (rect, r) = ui.allocate_exact_size(vec2(width, 104.0), Sense::click());
-                        let c = rgb(tab.about().1);
-                        ui.painter().rect_filled(rect, 14.0, c.gamma_multiply(if r.hovered() { 0.42 } else { 0.26 }));
-                        page_icon(ui.painter(), rect.left_top() + vec2(30.0, 32.0), 36.0, tab);
-                        let words = ui.painter().layout(tr(name).to_owned(), medium(14.5), t.header_primary, width - 24.0);
-                        ui.painter().galley(pos2(rect.left() + 12.0, rect.top() + 60.0), words, t.header_primary);
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr(name)));
-                        if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            go = Some(tab);
-                        }
-                    }
-                });
-                if let Some(tab) = go {
-                    self.glass.tab = tab;
-                    return;
-                }
                 subheading(ui, t, "Features");
                 changed |= switch(ui, t, "Reflections", "Light along the edges and the sky on the upper part of the glass.", &mut look.reflections);
                 changed |= switch(ui, t, "Refraction", "The edges bend what lies behind them, like a lens.", &mut look.refracts);
@@ -1127,28 +1005,26 @@ impl RustCord {
                 });
                 subheading(ui, t, "Fine tuning");
                 changed |= colour(ui, t, "Tint", &mut look.tint);
-                changed |= amounts(ui, t, &mut [("Tint strength (100% is solid)", &mut look.opacity, most::PERCENT, percent), ("Blur", &mut look.blur, most::BLUR, pixels)]);
-                more(ui, t, "glass", |ui| {
-                    changed |= amounts(
-                        ui,
-                        t,
-                        &mut [
-                            ("Brightness", &mut look.brightness, most::BRIGHTNESS, percent),
-                            ("Saturation", &mut look.saturation, most::SATURATION, percent),
-                            ("Corner radius", &mut look.radius, most::RADIUS, percent),
-                            ("Shadow", &mut look.shadow, most::PERCENT, percent),
-                            ("Thickness", &mut look.thickness, most::PERCENT, percent),
-                            ("Gloss", &mut look.gloss, most::PERCENT, percent),
-                        ],
-                    );
-                });
+                changed |= amounts(
+                    ui,
+                    t,
+                    &mut [
+                        ("Tint strength (100% is solid)", &mut look.opacity, most::PERCENT, percent),
+                        ("Blur", &mut look.blur, most::BLUR, pixels),
+                        ("Brightness", &mut look.brightness, most::BRIGHTNESS, percent),
+                        ("Saturation", &mut look.saturation, most::SATURATION, percent),
+                        ("Corner radius", &mut look.radius, most::RADIUS, percent),
+                        ("Shadow", &mut look.shadow, most::PERCENT, percent),
+                        ("Thickness", &mut look.thickness, most::PERCENT, percent),
+                        ("Gloss", &mut look.gloss, most::PERCENT, percent),
+                    ],
+                );
                 subheading(ui, t, "Gradient");
                 note(ui, t, "A second tint that grows across each surface.");
                 changed |= colour(ui, t, "Second tint", &mut look.tint2);
                 changed |= amounts(ui, t, &mut [("Gradient strength", &mut look.gradient, most::PERCENT, percent), ("Gradient angle", &mut look.gradient_angle, most::DEGREES, degrees)]);
             }
             Tab::Light => {
-                subheading(ui, t, "On the edges");
                 changed |= amounts(
                     ui,
                     t,
@@ -1204,7 +1080,6 @@ impl RustCord {
                 changed |= part_ui(ui, t, look, part);
             }
             Tab::Motion => {
-                subheading(ui, t, "Speed");
                 changed |= amount(ui, t, "Animation speed (0% stands still)", &mut look.speed, most::SPEED, percent);
                 ui.add_space(6.0);
                 changed |= switch(ui, t, "Magnetic buttons", "Buttons lean toward the pointer and spring back.", &mut look.magnetic);
@@ -1756,26 +1631,18 @@ fn shapes_ui(ui: &mut Ui, t: &Theme, f: &mut Falling, error: &mut Option<String>
             ("How many", &mut f.amount, most::PERCENT, percent),
             ("Size", &mut f.size, most::SPEED, percent),
             ("Falling speed", &mut f.speed, most::SPEED, percent),
+            ("Wind", &mut f.wind, most::BRIGHTNESS, wind),
+            ("Turning", &mut f.spin, most::SPEED, percent),
             ("Visibility", &mut f.opacity, most::PERCENT, percent),
+            ("Pointer pushes them", &mut f.push, most::PERCENT, percent),
+            ("Gusts of wind", &mut f.gusts, most::PERCENT, percent),
+            ("Depth", &mut f.depth, most::PERCENT, percent),
         ],
     );
     switch(ui, t, "One colour for all", "Off, each shape has its own colours.", &mut f.tinted);
     if f.tinted {
         colour(ui, t, "Colour of the shapes", &mut f.color);
     }
-    more(ui, t, "shapes", |ui| {
-        amounts(
-            ui,
-            t,
-            &mut [
-                ("Wind", &mut f.wind, most::BRIGHTNESS, wind),
-                ("Turning", &mut f.spin, most::SPEED, percent),
-                ("Pointer pushes them", &mut f.push, most::PERCENT, percent),
-                ("Gusts of wind", &mut f.gusts, most::PERCENT, percent),
-                ("Depth", &mut f.depth, most::PERCENT, percent),
-            ],
-        );
-    });
     *f != before
 }
 
