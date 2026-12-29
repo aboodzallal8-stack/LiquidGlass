@@ -1,29 +1,39 @@
 [
  {
-  "tag_name": "v2.3.0",
+  "tag_name": "v2.4.0",
   "prerelease": false,
   "draft": false,
-  "body": "البنر صورة ثانية تناسب صورتك، صور كثيرة داخل الاستوديو، الرابط يتحمل بمجرد لصقه، وأشكال متساقطة مرسومة من جديد.",
+  "body": "الأشكال رجعت مثل أول وصارت تتفاعل معك، مطر وثلج وبرق من جديد، RustCord يفهم الصور ويبحث بها، وتأثيرات ديسكورد عليك.",
   "assets": [
    {
-    "name": "LiquidGlass-2.3.0-linux-x86_64-from-5f7cac1b496a.glassupdate",
-    "size": 11887132,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.3.0-linux-x86_64-from-5f7cac1b496a.glassupdate"
+    "name": "LiquidGlass-2.4.0-linux-x86_64-from-3361f8763311.glassupdate",
+    "size": 12973548,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.4.0-linux-x86_64-from-3361f8763311.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.3.0-linux-x86_64.glassupdate",
-    "size": 29076153,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.3.0-linux-x86_64.glassupdate"
+    "name": "LiquidGlass-2.4.0-linux-x86_64-from-5f7cac1b496a.glassupdate",
+    "size": 13351774,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.4.0-linux-x86_64-from-5f7cac1b496a.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.3.0-windows-x86_64-from-186fe3da6e2e.glassupdate",
-    "size": 9352713,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.3.0-windows-x86_64-from-186fe3da6e2e.glassupdate"
+    "name": "LiquidGlass-2.4.0-linux-x86_64.glassupdate",
+    "size": 29350681,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.4.0-linux-x86_64.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.3.0-windows-x86_64.glassupdate",
-    "size": 26430800,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.3.0-windows-x86_64.glassupdate"
+    "name": "LiquidGlass-2.4.0-windows-x86_64-from-186fe3da6e2e.glassupdate",
+    "size": 10384890,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.4.0-windows-x86_64-from-186fe3da6e2e.glassupdate"
+   },
+   {
+    "name": "LiquidGlass-2.4.0-windows-x86_64-from-a7411459faef.glassupdate",
+    "size": 9598316,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.4.0-windows-x86_64-from-a7411459faef.glassupdate"
+   },
+   {
+    "name": "LiquidGlass-2.4.0-windows-x86_64.glassupdate",
+    "size": 26700014,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.4.0-windows-x86_64.glassupdate"
    }
   ]
  }
