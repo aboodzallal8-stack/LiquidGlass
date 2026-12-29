@@ -201,6 +201,8 @@ enum Want<'a> {
 enum Shelf {
     Ask(Want<'static>),
     Colour(Rgb),
+    /// A thing, not anime: real photos of it (Openverse and Wallhaven).
+    Real,
 }
 
 const SHELVES: [(&str, Shelf, &str); 16] = [
@@ -210,10 +212,10 @@ const SHELVES: [(&str, Shelf, &str); 16] = [
     ("Gaming", Shelf::Ask(Want::Tag("Video Games")), "video games"),
     ("Romance", Shelf::Ask(Want::Genre("Romance")), "anime romance"),
     ("Swords", Shelf::Ask(Want::Tag("Swordplay")), "anime sword"),
-    ("Space", Shelf::Ask(Want::Tag("Space")), "space"),
+    ("Space", Shelf::Real, "galaxy"),
     ("Demons", Shelf::Ask(Want::Tag("Demons")), "demon"),
-    ("Cars", Shelf::Ask(Want::Tag("Cars")), "car"),
-    ("Football", Shelf::Ask(Want::Tag("Football")), "football"),
+    ("Cars", Shelf::Real, "sports car"),
+    ("Football", Shelf::Real, "football"),
     ("Red", Shelf::Colour([215, 35, 45]), "anime"),
     ("Blue", Shelf::Colour([50, 100, 225]), "anime"),
     ("Purple", Shelf::Colour([140, 70, 215]), "anime"),
@@ -624,6 +626,13 @@ impl Studio {
                         self.near = Some(crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1));
                         self.ask_anilist(&mut jobs, "anilist", Want::Loved);
                         Some(*c)
+                    }
+                    // A thing, not anime: real photos of it only.
+                    Shelf::Real => {
+                        if let Some(url) = openverse(words, false) {
+                            self.question(&mut jobs, "photos", url, Body::None);
+                        }
+                        None
                     }
                 };
                 self.ask_wallhaven(&mut jobs, "tall", words, colour);
@@ -1703,6 +1712,16 @@ mod tests {
         let page = |jobs: &[Job], n: u8| jobs.len() == 3 && jobs.iter().all(|j| matches!(j, Job::Ask { tag, .. } if tag.contains(&format!("page={n}")) || tag.contains(&format!("page:{n}"))));
         assert!(page(&s.by_name("Gojo"), 1) && page(&s.more(), 2));
         assert!(page(&s.begin("Dark", Asked::Shelf(2)), 1));
+    }
+
+    #[test]
+    fn a_thing_category_brings_real_photos_not_anime() {
+        // "Cars" (index 8) is a thing, not an anime tag: real photos, never AniList.
+        assert_eq!(SHELVES[8].0, "Cars");
+        let jobs = Studio::default().begin("Cars", Asked::Shelf(8));
+        assert!(jobs.iter().any(|j| matches!(j, Job::Ask { url, .. } if url.contains("api.openverse.org"))), "real photos");
+        assert!(jobs.iter().any(|j| matches!(j, Job::Ask { url, .. } if url.contains("wallhaven.cc"))), "wallpapers");
+        assert!(jobs.iter().all(|j| !matches!(j, Job::Ask { url, .. } if url.contains("graphql.anilist"))), "no anime");
     }
 
     #[test]

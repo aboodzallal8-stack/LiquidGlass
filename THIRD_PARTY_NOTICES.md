@@ -259,8 +259,9 @@ when it can't be downloaded, by [whatlang](https://github.com/greyblake/whatlang
 The list of Discord's profile effects (`apps/rustcord/assets/glass/effects.json`),
 so effects no longer in the shop can still be worn on your own card, is built from
 [@discord-user-card/profile-effects](https://github.com/Recodive/Discord-User-Card)
-(MIT). Discord does not publish these, so the list is kept by hand. The artwork is
-Discord's and is loaded from Discord.
+(MIT) and the [Discord Collectibles Archive](https://github.com/Infinitay/discord-collectibles-archive),
+which keeps the effects Discord has removed from the shop. Discord does not publish a
+complete list, so these are kept by hand. The artwork is Discord's and is loaded from Discord.
 
 ## CLIP (LiquidGlass's look at pictures)
 

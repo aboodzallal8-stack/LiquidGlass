@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "2.5.1";
+pub const VERSION: &str = "2.5.2";
 pub const BUILD: u32 = 20_261_229;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
@@ -38,7 +38,14 @@ const SYSTEM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64"
 const MOST_FILE: usize = 300 << 20;
 const MOST_PROGRAM: u64 = 600 << 20;
 
-const NOTES: [(&str, &[&str]); 10] = [
+const NOTES: [(&str, &[&str]); 11] = [
+    (
+        "2.5.2",
+        &[
+            "A thing-category (Cars, Football, Space) now brings real photos of the thing, not anime",
+            "Every Discord profile effect there is, the removed ones included, is bundled to wear on your own card",
+        ],
+    ),
     (
         "2.5.1",
         &[
