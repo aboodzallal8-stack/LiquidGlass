@@ -27,6 +27,8 @@ pub enum Job {
     Thumb(String),
     /// A picture as it is, to use.
     Whole(String),
+    /// The picture behind a link: it itself, or the one its page shows for itself.
+    Link(String),
     /// LiquidGlass's own updates (see `updates.rs`).
     Update(super::updates::Step),
 }
@@ -109,6 +111,25 @@ pub fn thumb(bytes: &[u8]) -> Result<Thumb, String> {
     Ok(Thumb { colours, made: egui::ColorImage::from_rgb([340, 120], made.as_raw()), pixels: egui::ColorImage::from_rgba_unmultiplied([w, h], small.as_raw()), size })
 }
 
+/// The picture a page gives for previews of itself (`og:image`), as chats show it.
+fn preview(page: &str) -> Option<String> {
+    let tag = page.split("<meta").skip(1).filter_map(|t| t.split('>').next()).find(|t| ["\"og:image\"", "'og:image'"].iter().any(|n| t.contains(n)))?;
+    let after = tag.split_once("content=")?.1;
+    let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let url = after[1..].split(quote).next()?.replace("&amp;", "&");
+    url.starts_with("https://").then_some(url)
+}
+
+async fn linked(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let bytes = read(get(client, url), MOST_PICTURE, |_| {}).await?;
+    if image::guess_format(&bytes).is_ok() {
+        return Ok(bytes);
+    }
+    let picture = preview(&String::from_utf8_lossy(&bytes)).ok_or("there is no picture behind this link")?;
+    // (Pinterest's is a small one.)
+    read(get(client, &super::pins::picture(&picture).unwrap_or(picture)), MOST_PICTURE, |_| {}).await
+}
+
 pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
     tokio::spawn(async move {
         let answer = match job {
@@ -121,6 +142,7 @@ pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
                 Answer::Thumb { url, result }
             }
             Job::Whole(url) => Answer::Whole { result: read(get(&client, &url), MOST_PICTURE, |_| {}).await, url },
+            Job::Link(url) => Answer::Whole { result: linked(&client, &url).await, url },
             Job::Update(step) => return super::updates::run(&client, step, &em).await,
         };
         em.emit(Event::Glass(Box::new(answer)));
@@ -165,6 +187,16 @@ pub fn made_banner(picture: &image::DynamicImage, scheme: [super::model::Rgb; 4]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picture_of_a_page_is_the_one_it_gives_for_previews() {
+        let page = |tag: &str| format!("<head><meta charset=utf-8><meta property=\"og:title\" content=\"x\">{tag}</head>");
+        assert_eq!(preview(&page(r#"<meta data-app="true" property="og:image" content="https://i.pinimg.com/a.jpg?a=1&amp;b=2"/>"#)).as_deref(), Some("https://i.pinimg.com/a.jpg?a=1&b=2"));
+        assert_eq!(preview(&page("<meta content='https://x.org/b.png' name='og:image'>")).as_deref(), Some("https://x.org/b.png"));
+        for no in ["", r#"<meta property="og:image" content="http://x.org/a.jpg">"#, r#"<meta property="og:image">"#, r#"<meta property="og:image" content=é>"#, r#"<meta property="og:image:width" content="9">"#] {
+            assert_eq!(preview(&page(no)), None, "{no}");
+        }
+    }
 
     #[test]
     fn a_banner_is_made_of_the_picture_and_its_colours() {

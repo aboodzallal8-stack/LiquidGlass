@@ -1334,6 +1334,8 @@ impl RustCord {
             ui.spacing_mut().item_spacing.x = 8.0;
             let field = ui.add(TextEdit::singleline(&mut self.glass.link).hint_text("https://betterdiscord.app/theme/…").desired_width((ui.available_width() - 150.0).max(120.0)).margin(vec2(8.0, 7.0)));
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // (A link that was pasted needs no press.)
+            let enter = enter || super::studio::pasted(ui, &field) && self.glass.link.trim().starts_with("https://");
             let ready = !busy && !self.glass.link.trim().is_empty();
             if (Button::primary(if busy { "Downloading…" } else { "Download" }).size(Size::Sm).enabled(ready).show(ui, t).clicked() || enter) && ready {
                 load = Some(self.glass.link.trim().to_owned());

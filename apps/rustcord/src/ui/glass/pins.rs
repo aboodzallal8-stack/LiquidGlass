@@ -1,7 +1,7 @@
 //! Pinterest's own website in a page inside the Profile Studio. You sign in
 //! there as in a browser (RustCord never sees what you type), it stays signed in,
-//! and a button on each picture hands that one to the studio. Nothing else is
-//! read from the page: only the picture somebody clicked.
+//! and a press on a picture hands that one to the studio. Nothing else is read
+//! from the page: only the picture somebody clicked.
 
 use crate::app::RustCord;
 use eframe::egui::{self, Rect};
@@ -14,14 +14,23 @@ use wry::{WebContext, WebView, WebViewBuilder};
 #[derive(Default)]
 pub struct Pins {
     pub open: bool,
+    /// The next picture is the open set's banner, not an avatar.
+    pub banner: bool,
     /// An address it is to go to next.
     pub go: Option<String>,
     /// Its place, from the frame that is being drawn.
     pub place: Option<Rect>,
-    /// What the button on a picture says, in the control centre's language.
+    /// What the label on a picture says, in the control centre's language.
     pub label: String,
     view: Option<PinView>,
     pub error: Option<String>,
+}
+
+impl Pins {
+    /// Opens the page at `url`, or goes there.
+    pub fn show(&mut self, url: String, banner: bool) {
+        (self.open, self.banner, self.go, self.error) = (true, banner, Some(url), None);
+    }
 }
 
 struct PinView {
@@ -48,9 +57,14 @@ fn is_pinterest(host: &str) -> bool {
     under(host, "pinterest.com") || ["", "www."].iter().any(|w| host.strip_prefix(w).and_then(|h| h.strip_prefix("pinterest.")).is_some_and(|end| (2..=6).contains(&end.len()) && !end.starts_with("com.") || matches!(end, "com.au" | "com.mx")))
 }
 
+/// A link to a page of Pinterest's, its short ones too.
+pub fn is_page(url: &str) -> bool {
+    host(url).is_some_and(|h| is_pinterest(&h) || h == "pin.it")
+}
+
 /// Where the page may go: Pinterest, and who it lets people sign in with.
 fn allowed(url: &str) -> bool {
-    url == "about:blank" || host(url).is_some_and(|h| is_pinterest(&h) || ["accounts.google.com", "www.google.com", "gstatic.com", "recaptcha.net", "facebook.com", "appleid.apple.com", "pinimg.com"].iter().any(|d| under(&h, d)))
+    url == "about:blank" || is_page(url) || host(url).is_some_and(|h| ["accounts.google.com", "www.google.com", "gstatic.com", "recaptcha.net", "facebook.com", "appleid.apple.com", "pinimg.com"].iter().any(|d| under(&h, d)))
 }
 
 /// A picture's address from the page, if it is one of Pinterest's: a good size of
@@ -68,8 +82,13 @@ pub fn picture(address: &str) -> Option<String> {
     Some(format!("https://i.pinimg.com/{}", parts.join("/")))
 }
 
-pub fn search_page(words: &str) -> String {
-    let words = if words.trim().is_empty() { "matching pfp and banner".to_owned() } else { format!("{} pfp", words.trim()) };
+pub fn search_page(words: &str, banner: bool) -> String {
+    let words = match (words.trim(), banner) {
+        ("", false) => "anime pfp".to_owned(),
+        ("", true) => "discord banner".to_owned(),
+        (words, false) => format!("{words} pfp"),
+        (words, true) => format!("{words} banner"),
+    };
     reqwest::Url::parse_with_params("https://www.pinterest.com/search/pins/", [("q", words)]).map_or_else(|_| "https://www.pinterest.com/".into(), Into::into)
 }
 
@@ -173,7 +192,7 @@ impl RustCord {
                 picked = v.picked.try_iter().last();
             }
             None if pins.error.is_none() => {
-                let url = pins.go.take().unwrap_or_else(|| search_page(""));
+                let url = pins.go.take().unwrap_or_else(|| search_page("", pins.banner));
                 match PinView::open(frame, ctx, &url, &pins.label, rect, ppp) {
                     Ok(v) => pins.view = Some(v),
                     Err(e) => pins.error = Some(e),
@@ -194,10 +213,10 @@ mod tests {
 
     #[test]
     fn only_pinterest_and_its_sign_ins_open_in_the_page() {
-        for yes in ["https://www.pinterest.com/login/", "https://sa.pinterest.com/pin/1/", "https://www.pinterest.co.uk/", "https://pinterest.de/", "https://accounts.google.com/x", "about:blank"] {
+        for yes in ["https://www.pinterest.com/login/", "https://sa.pinterest.com/pin/1/", "https://www.pinterest.co.uk/", "https://pinterest.de/", "https://pin.it/abc", "https://accounts.google.com/x", "about:blank"] {
             assert!(allowed(yes), "{yes}");
         }
-        for no in ["http://www.pinterest.com/", "https://pinterest.com.evil.net/", "https://evilpinterest.com/", "https://pinterest.evil-site.com/", "https://discord.com/", "file:///etc/passwd", "javascript:1"] {
+        for no in ["http://www.pinterest.com/", "https://pinterest.com.evil.net/", "https://evilpinterest.com/", "https://evilpin.it/", "https://pinterest.evil-site.com/", "https://discord.com/", "file:///etc/passwd", "javascript:1"] {
             assert!(!allowed(no), "{no}");
         }
     }
@@ -210,6 +229,6 @@ mod tests {
         for no in ["https://evil.com/236x/a.jpg", "http://i.pinimg.com/a.jpg", "nonsense"] {
             assert_eq!(picture(no), None, "{no}");
         }
-        assert!(search_page("a&b").contains("q=a%26b+pfp"));
+        assert!(search_page("a&b", false).contains("q=a%26b+pfp") && search_page(" x ", true).ends_with("q=x+banner"));
     }
 }

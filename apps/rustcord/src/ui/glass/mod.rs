@@ -658,7 +658,7 @@ fn shower(p: &egui::Painter, ctx: &egui::Context, rect: Rect) {
 fn sample(ui: &egui::Ui, rect: Rect, piece: Piece, color: Option<Color32>, style: model::Style, trail: bool) {
     STATE.with_borrow_mut(|s| {
         let f = Falling { pieces: [piece].into(), opacity: 100.0, style, trail, ..Falling::default() };
-        let one = Fall { size: rect.width().min(rect.height()) * 0.46, color, flight: Flight::Sample, ..fall(&f, rect, rect, 0.0) };
+        let one = Fall { size: rect.width().min(rect.height()) * 0.42, color, flight: Flight::Sample, ..fall(&f, rect, rect, 0.0) };
         ui.painter().add(callback(&mut s.windows, ui.ctx(), Op::Fall(one)));
     });
 }

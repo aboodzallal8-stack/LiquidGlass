@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "2.2.0";
+pub const VERSION: &str = "2.3.0";
 pub const BUILD: u32 = 20_261_229;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
@@ -38,7 +38,16 @@ const SYSTEM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64"
 const MOST_FILE: usize = 300 << 20;
 const MOST_PROGRAM: u64 = 600 << 20;
 
-const NOTES: [(&str, &[&str]); 6] = [
+const NOTES: [(&str, &[&str]); 7] = [
+    (
+        "2.3.0",
+        &[
+            "The banner is another picture that goes with yours, never the same one again",
+            "Many more pictures inside the Profile Studio, and more with a press, without opening a website",
+            "A link loads as soon as it is pasted: a picture's, a theme's",
+            "The falling shapes are drawn anew: round, shining, with a comet's tail",
+        ],
+    ),
     ("2.2.0", &["The settings look as they did before, with everything new still in them"]),
     ("2.1.2", &["The colours of your picture come first on the page of colours, with five sets that go with them"]),
     ("2.1.1", &["Updates arrive without anything to press, and RustCord says so once they are in"]),
@@ -565,7 +574,11 @@ impl RustCord {
             }
         });
         ui.add_space(6.0);
-        ui.add(TextEdit::singleline(&mut kept.repo).hint_text(tr("Another repository: name/repository")).desired_width(330.0).char_limit(200).margin(vec2(10.0, 8.0)));
+        let typed = ui.add(TextEdit::singleline(&mut kept.repo).hint_text(tr("Another repository: name/repository")).desired_width(330.0).char_limit(200).margin(vec2(10.0, 8.0)));
+        // (A link that was pasted needs no press.)
+        if super::studio::pasted(ui, &typed) && !matches!(u.state, State::Looking | State::Going(..)) {
+            step = kept.place().map(|repo| Step::Look { repo, beta: kept.beta });
+        }
         if kept.place().is_none() {
             ui.label(RichText::new(tr("Write it as name/repository.")).size(12.5).color(t.danger));
         }

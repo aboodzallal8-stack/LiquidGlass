@@ -48,13 +48,14 @@ void main() {
     vec2 at;
     bool one = u_count.z == 1;
     bool rises = kind == 9 || kind == 11 || kind == 19 || kind == 20 || kind == 21 || kind == 33 || kind == 34 || kind == 42;
+    // A shooting star: a star that always has its tail.
     bool comet = kind == 27;
+    kind = comet ? 7 : kind;
     bool rain = kind == 5;
-    rises = rises || (u_burst.w > 0.5 && !rain && !comet);
+    rises = rises || (u_burst.w > 0.5 && !rain);
     // Those that keep upright only rock a little.
     bool upright = kind == 6 || kind == 9 || kind == 10 || kind == 11 || kind == 15 || kind == 16 || kind == 18 || (kind >= 19 && kind != 24 && kind != 30 && kind != 35 && kind != 39 && kind != 41 && kind != 45 && kind != 46 && kind != 49 && kind != 52 && kind != 55);
-    // A shooting star is one already, and rain has none.
-    bool tail = u_show.y > 0.5 && !comet && !rain && u_count.z < 2 && (one || i < u_count.x);
+    bool tail = (u_show.y > 0.5 || comet) && !rain && u_count.z < 2 && (one || i < u_count.x);
     float down = 0.0;
     if (one) {
         half_size = u_way.x;
@@ -109,16 +110,18 @@ void main() {
         turn = upright ? (r.w - 0.5) * 0.9 : r.w * 6.283 + age * 4.0 * (r.y - 0.5);
         v_near = 1.0 - smoothstep(0.45, 1.0, age);
     } else {
-        float margin = half_size * 2.0;
+        float margin = half_size * (tail ? 6.0 : 2.0);
+        // Those with a tail cross the sky, as a shooting star does.
+        float slant = u_way.z * 0.55 + (tail ? (u_way.z < 0.0 ? -0.30 : 0.30) : 0.0);
         float pace = (rain ? 0.75 : comet ? 0.16 : tail ? 0.11 : 0.05) * near * u_way.y;
         float way = r.x + u_time * pace;
         float round = floor(way);
         float y = fract(way);
-        float sway = sin(u_time * (0.5 + r.w) + r.y * 6.283) * (rain || comet || tail ? 0.0 : 26.0 + 30.0 * r.w) * (u_way.x / 11.0);
+        float sway = sin(u_time * (0.5 + r.w) + r.y * 6.283) * (rain || tail ? 0.0 : 26.0 + 30.0 * r.w) * (u_way.x / 11.0);
         // Gusts carry all of them, the near ones further.
         sway += (tail ? 0.35 : 1.0) * u_more.y * u_more.x * near * 46.0 * (sin(u_time * 0.41) + 0.7 * sin(u_time * 0.97 + 1.3) + 0.25 * sin(u_time * 2.3 + r.y * 2.0));
         // Where it starts differs each time round.
-        float x = fract(r.y + round * 0.618 + u_way.z * (rain ? 0.12 : 0.55) * y);
+        float x = fract(r.y + round * 0.618 + (rain ? u_way.z * 0.12 : slant) * y);
         at = u_quad.xy + vec2(x * (size.x + 2.0 * margin) - margin + sway, (rises ? 1.0 - y : y) * (size.y + 2.0 * margin) - margin);
         if (rain) {
             turn = -atan(u_way.z * 0.12 * size.x, size.y);
@@ -127,11 +130,8 @@ void main() {
             float rock = sin(u_time * (0.7 + r.w) * u_way.w + r.x * 6.283);
             turn = upright ? 0.3 * rock * min(u_way.w, 1.0) : r.w * 6.283 + (r.y - 0.5) * u_time * 1.6 * u_way.w;
         }
-        if (comet) {
-            turn = -atan(u_way.z * 0.55 * size.x, size.y);
-        }
         if (tail) {
-            down = -atan(u_way.z * 0.55 * size.x, size.y);
+            down = -atan(slant * (size.x + 2.0 * margin), size.y + 2.0 * margin);
             down = rises ? 3.14159 - down : down;
         }
         // Out of the pointer's way.
@@ -139,7 +139,7 @@ void main() {
         float reach = 150.0 * u_more.x;
         float close = max(1.0 - length(off) / reach, 0.0) * u_pointer.z;
         at += off / max(length(off), 1.0) * close * close * reach * 0.75 * near;
-        turn += rain || comet ? 0.0 : close * close * 1.6 * (r.y - 0.5);
+        turn += rain ? 0.0 : close * close * 1.6 * (r.y - 0.5);
         // Thin things turn over as they fall.
         if (kind == 0 || kind == 2 || kind == 3 || kind == 12) {
             flip = cos(u_time * (0.9 + 1.4 * r.y) * u_way.w + r.z * 6.283);
@@ -152,24 +152,29 @@ void main() {
     }
     // A bat's wings.
     if (kind == 43) {
-        flip = 0.72 + 0.28 * sin(u_time * (9.0 + 4.0 * r.y) * (one ? 0.4 : 1.0) + r.x * 6.283);
+        flip = 0.80 + 0.20 * sin(u_time * (9.0 + 4.0 * r.y) * (one ? 0.4 : 1.0) + r.x * 6.283);
     }
     if (kind == 15) {
-        flip = 0.35 + 0.65 * abs(sin(u_time * (5.0 + 3.0 * r.y) * (one ? 0.6 : 1.0) + r.x * 6.283));
+        flip = 0.55 + 0.45 * abs(sin(u_time * (5.0 + 3.0 * r.y) * (one ? 0.6 : 1.0) + r.x * 6.283));
     }
     v_head = vec3(0.0);
+    // (Room for the light around it.)
+    float around = 1.3;
     if (tail) {
         // The tail follows the way down; the piece at its end turns as it likes.
-        float big = one ? 1.7 : 3.4;
+        float big = one ? 1.9 : 5.0;
         v_head = vec3(1.0 / big, turn - down, flip);
         half_size *= one ? 1.0 : big;
+        around = 1.0;
         turn = down;
         flip = 1.0;
     }
-    vec2 q = corner * vec2(flip, 1.0);
+    // (A tail is narrow: nothing is drawn beside it.)
+    vec2 room = corner * vec2(tail ? min(1.35 * v_head.x, 1.0) : around, around);
+    vec2 q = room * vec2(flip, 1.0);
     q = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * q;
     vec2 px = at + q * half_size;
-    v_p = corner * vec2(1.0, -1.0);
+    v_p = room * vec2(1.0, -1.0);
     v_px = px;
     v_kind = kind;
     v_rand = r;

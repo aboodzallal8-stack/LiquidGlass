@@ -2,11 +2,13 @@
 //! of yours, and makes sets of them that belong together: an avatar, a banner,
 //! and colours for all of RustCord.
 //!
-//! A set is never put together by chance. The banner is the show's the character
-//! is from, where its colours go with the picture's; else it is made of the
-//! picture itself, which always does. The pictures stay where they are: a set
-//! keeps their addresses and where they come from. The sources are public ones
-//! that need no account (AniList for characters and shows, Openverse for
+//! A set is never put together by chance, and its banner is never its avatar
+//! again: it is the show's the character is from, or another picture of the same
+//! search, whichever is nearest to the avatar's colours. For a picture of yours
+//! the banners are looked for by its colours, and make a set with it each. The
+//! pictures stay where they are: a set keeps their addresses and where they come
+//! from. The sources are public ones that need no account (AniList for
+//! characters and shows, Wallhaven for drawings and wallpapers, Openverse for
 //! photographs, trace.moe for "which anime is this"), and Pinterest's own
 //! website in a page (`pins.rs`).
 
@@ -78,10 +80,6 @@ enum View {
 /// A picture's own colours (see [`crate::palette::scheme`]).
 type Scheme = [Rgb; 4];
 
-/// Two pictures with colours nearer than this look made for each other (see
-/// [`crate::palette::apart`]).
-const FITS: f64 = 0.45;
-
 /// A picture of yours to search with.
 struct Mine {
     texture: egui::TextureHandle,
@@ -116,10 +114,19 @@ pub struct Studio {
     turn: u64,
     waiting: HashSet<String>,
     errors: Vec<String>,
+    /// Banners of what was searched for: as good as nearer in colour.
+    kin: HashSet<String>,
     /// The list was put in the order of `near`.
     settled: bool,
     /// Photographs were asked for too, because nobody is called that.
     photos: bool,
+    /// What the list is of, to ask for more of it, and how much there is.
+    asked: Asked,
+    page: u8,
+    /// Wide pictures of the same search: banners for those in the list, and
+    /// which of them goes with each (by the avatar's address). None: nothing.
+    pool: Vec<Pic>,
+    paired: HashMap<String, Option<Pic>>,
     /// Pinterest, in a page.
     pub(super) pins: Pins,
     pictures: HashMap<String, Shown>,
@@ -136,7 +143,24 @@ pub struct Studio {
 
 const KEEP_ANSWERS: Duration = Duration::from_secs(600);
 /// Pictures kept in memory: a few pages of results.
-const MOST_PICTURES: usize = 160;
+const MOST_PICTURES: usize = 260;
+/// How often "More pictures" gives more.
+const MOST_PAGES: u8 = 12;
+
+/// What a list is of.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Asked {
+    /// What cannot be continued.
+    #[default]
+    Once,
+    Recommended,
+    /// What the title says.
+    Named,
+    /// Of [`SHELVES`].
+    Shelf(usize),
+    /// Like the picture of yours; or banners for it.
+    Mine { banners: bool },
+}
 
 /// What AniList is asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,37 +169,38 @@ enum Want<'a> {
     /// What is watched most now.
     Trending,
     /// The best liked characters, 50 at a time.
-    Loved(u8),
+    Loved,
     /// Shows about something, by AniList's genres or tags.
     Genre(&'a str),
     Tag(&'a str),
     /// The best known shows, for their banners.
-    Banners(u8),
+    Banners,
 }
 
-/// Ready searches. A colour: the best liked characters in it.
+/// Ready searches, and what Wallhaven is asked for them. A colour: the best
+/// liked characters in it.
 enum Shelf {
     Ask(Want<'static>),
     Colour(Rgb),
 }
 
-const SHELVES: [(&str, Shelf); 16] = [
-    ("Trending", Shelf::Ask(Want::Trending)),
-    ("Most loved", Shelf::Ask(Want::Loved(1))),
-    ("Dark", Shelf::Ask(Want::Genre("Horror"))),
-    ("Gaming", Shelf::Ask(Want::Tag("Video Games"))),
-    ("Romance", Shelf::Ask(Want::Genre("Romance"))),
-    ("Swords", Shelf::Ask(Want::Tag("Swordplay"))),
-    ("Space", Shelf::Ask(Want::Tag("Space"))),
-    ("Demons", Shelf::Ask(Want::Tag("Demons"))),
-    ("Cars", Shelf::Ask(Want::Tag("Cars"))),
-    ("Football", Shelf::Ask(Want::Tag("Football"))),
-    ("Red", Shelf::Colour([215, 35, 45])),
-    ("Blue", Shelf::Colour([50, 100, 225])),
-    ("Purple", Shelf::Colour([140, 70, 215])),
-    ("Green", Shelf::Colour([50, 165, 85])),
-    ("Pink", Shelf::Colour([240, 130, 180])),
-    ("Black and white", Shelf::Colour([128, 128, 130])),
+const SHELVES: [(&str, Shelf, &str); 16] = [
+    ("Trending", Shelf::Ask(Want::Trending), "anime"),
+    ("Most loved", Shelf::Ask(Want::Loved), "anime"),
+    ("Dark", Shelf::Ask(Want::Genre("Horror")), "dark anime"),
+    ("Gaming", Shelf::Ask(Want::Tag("Video Games")), "video games"),
+    ("Romance", Shelf::Ask(Want::Genre("Romance")), "anime romance"),
+    ("Swords", Shelf::Ask(Want::Tag("Swordplay")), "anime sword"),
+    ("Space", Shelf::Ask(Want::Tag("Space")), "space"),
+    ("Demons", Shelf::Ask(Want::Tag("Demons")), "demon"),
+    ("Cars", Shelf::Ask(Want::Tag("Cars")), "car"),
+    ("Football", Shelf::Ask(Want::Tag("Football")), "football"),
+    ("Red", Shelf::Colour([215, 35, 45]), "anime"),
+    ("Blue", Shelf::Colour([50, 100, 225]), "anime"),
+    ("Purple", Shelf::Colour([140, 70, 215]), "anime"),
+    ("Green", Shelf::Colour([50, 165, 85]), "anime"),
+    ("Pink", Shelf::Colour([240, 130, 180]), "anime"),
+    ("Black and white", Shelf::Colour([128, 128, 130]), "anime"),
 ];
 
 /// The words [`words`] has.
@@ -200,17 +225,17 @@ fn https(v: &Value) -> Option<String> {
 const MEDIA: &str = "title{romaji english} bannerImage coverImage{extraLarge large} siteUrl isAdult";
 const LEAD: &str = "characters(perPage:1,sort:[ROLE,FAVOURITES_DESC]){nodes{name{full} image{large} siteUrl}}";
 
-fn anilist(want: Want) -> Value {
-    let characters = |page: u8, most: u8, media: u8, how: &str| format!("Page(page:{page},perPage:{most}){{characters({how}){{name{{full}} image{{large}} siteUrl media(perPage:{media},sort:[POPULARITY_DESC]){{nodes{{{MEDIA}}}}}}}}}");
-    let shows = |page: u8, most: u8, how: &str| format!("Page(page:{page},perPage:{most}){{media({how},isAdult:false){{{MEDIA} {LEAD}}}}}");
+fn anilist(want: Want, page: u8) -> Value {
+    let characters = |most: u8, media: u8, how: &str| format!("Page(page:{page},perPage:{most}){{characters({how}){{name{{full}} image{{large}} siteUrl media(perPage:{media},sort:[POPULARITY_DESC]){{nodes{{{MEDIA}}}}}}}}}");
+    let shows = |most: u8, how: &str| format!("Page(page:{page},perPage:{most}){{media({how},isAdult:false){{{MEDIA} {LEAD}}}}}");
     match want {
-        Want::Trending => json!({ "query": format!("{{shows:{}}}", shows(1, 24, "type:ANIME,sort:[TRENDING_DESC]")) }),
-        Want::Loved(page) => json!({ "query": format!("{{people:{}}}", characters(page, 50, 3, "sort:[FAVOURITES_DESC]")) }),
-        Want::Genre(g) => json!({ "query": format!("query($q:String){{shows:{}}}", shows(1, 30, "type:ANIME,genre:$q,sort:[POPULARITY_DESC]")), "variables": { "q": g } }),
-        Want::Tag(t) => json!({ "query": format!("query($q:String){{shows:{}}}", shows(1, 30, "type:ANIME,tag:$q,sort:[POPULARITY_DESC]")), "variables": { "q": t } }),
-        Want::Banners(page) => json!({ "query": format!("{{shows:{}}}", shows(page, 40, "type:ANIME,sort:[POPULARITY_DESC]")) }),
+        Want::Trending => json!({ "query": format!("{{shows:{}}}", shows(24, "type:ANIME,sort:[TRENDING_DESC]")) }),
+        Want::Loved => json!({ "query": format!("{{people:{}}}", characters(50, 3, "sort:[FAVOURITES_DESC]")) }),
+        Want::Genre(g) => json!({ "query": format!("query($q:String){{shows:{}}}", shows(30, "type:ANIME,genre:$q,sort:[POPULARITY_DESC]")), "variables": { "q": g } }),
+        Want::Tag(t) => json!({ "query": format!("query($q:String){{shows:{}}}", shows(30, "type:ANIME,tag:$q,sort:[POPULARITY_DESC]")), "variables": { "q": t } }),
+        Want::Banners => json!({ "query": format!("{{shows:{}}}", shows(40, "type:ANIME,sort:[POPULARITY_DESC]")) }),
         Want::Named(name) => json!({
-            "query": format!("query($q:String){{people:{} shows:{}}}", characters(1, 20, 6, "search:$q,sort:[SEARCH_MATCH,FAVOURITES_DESC]"), shows(1, 6, "search:$q")),
+            "query": format!("query($q:String){{people:{} shows:{}}}", characters(20, 6, "search:$q,sort:[SEARCH_MATCH,FAVOURITES_DESC]"), shows(6, "search:$q")),
             "variables": { "q": name },
         }),
     }
@@ -278,6 +303,32 @@ fn from_openverse(v: &Value) -> Vec<Pic> {
     // (Stable: the service's own order among those that are as sharp.)
     pics.sort_by_key(|p| std::cmp::Reverse(p.0 / 400));
     pics.into_iter().map(|p| p.1).collect()
+}
+
+/// The colours Wallhaven searches by.
+const WALL_COLOURS: [u32; 29] = [
+    0x660000, 0x990000, 0xcc0000, 0xcc3333, 0xea4c88, 0x993399, 0x663399, 0x333399, 0x0066cc, 0x0099cc, 0x66cccc, 0x77cc33, 0x669900, 0x336600, 0x666600, 0x999900, 0xcccc33, 0xffff00, 0xffcc33, 0xff9900, 0xff6600, 0xcc6633, 0x996633, 0x663300, 0x000000, 0x999999, 0xcccccc, 0xffffff, 0x424153,
+];
+
+/// A search of Wallhaven's, only of what is fit for everybody and without
+/// photographs of people. `wide`: for banners, else for avatars.
+fn wallhaven(words: &str, wide: bool, colour: Option<Rgb>, page: u8) -> Option<String> {
+    let one = |c: [u8; 3]| crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1);
+    let near = colour.map(one).and_then(|c| {
+        let apart = |k: &u32| crate::palette::apart(c, one([(k >> 16) as u8, (k >> 8) as u8, *k as u8]));
+        WALL_COLOURS.into_iter().min_by(|a, b| apart(a).total_cmp(&apart(b)))
+    });
+    let (colour, page) = (near.map_or(String::new(), |c| format!("{c:06x}")), page.to_string());
+    // (For a style the best liked; for a name what is most about it.)
+    let sorting = if colour.is_empty() && !SHELVES.iter().any(|s| s.2 == words) { "relevance" } else { "favorites" };
+    let ask = [("q", words), ("categories", "110"), ("purity", "100"), ("ratios", if wide { "16x9" } else { "portrait" }), ("sorting", sorting), ("page", &page), ("colors", &colour)];
+    reqwest::Url::parse_with_params("https://wallhaven.cc/api/v1/search", ask.into_iter().filter(|a| !a.1.is_empty())).ok().map(Into::into)
+}
+
+/// The pictures in Wallhaven's answer that aren't too big to use.
+fn from_wallhaven(v: &Value) -> Vec<Pic> {
+    let pics = v["data"].as_array().into_iter().flatten().filter(|p| p["purity"] == "sfw" && p["file_size"].as_u64().unwrap_or(0) < 15 << 20);
+    pics.filter_map(|p| Some(Pic { thumb: https(&p["thumbs"]["original"])?, full: https(&p["path"])?, page: text(&p["url"]), credit: "Wallhaven".into() })).collect()
 }
 
 /// The show trace.moe is sure enough of.
@@ -402,12 +453,27 @@ impl Studio {
         self.waiting.clear();
         self.near = None;
         self.settled = false;
+        self.kin.clear();
         self.photos = false;
         self.open = None;
         self.started = true;
-        if self.pictures.len() > MOST_PICTURES {
-            self.pictures.clear();
-        }
+        (self.asked, self.page) = (Asked::Once, 1);
+        self.pool.clear();
+        self.paired.clear();
+    }
+
+    /// A new list, of what can be asked for again.
+    fn begin(&mut self, title: &str, asked: Asked) -> Vec<Job> {
+        self.start(title.to_owned());
+        self.asked = asked;
+        self.ask()
+    }
+
+    fn more(&mut self) -> Vec<Job> {
+        self.page += 1;
+        // (Those in the order of colours are put in it anew.)
+        self.settled = false;
+        self.ask()
     }
 
     /// Asks a service, or takes what it said a moment ago.
@@ -422,78 +488,117 @@ impl Studio {
         }
     }
 
-    fn ask_anilist(&mut self, jobs: &mut Vec<Job>, want: Want) {
-        let what = match want {
-            Want::Named(_) => "named",
-            Want::Banners(_) => "banners",
-            _ => "anilist",
-        };
-        self.question(jobs, what, "https://graphql.anilist.co".into(), Body::Json(anilist(want)));
+    fn ask_anilist(&mut self, jobs: &mut Vec<Job>, what: &str, want: Want) {
+        self.question(jobs, what, "https://graphql.anilist.co".into(), Body::Json(anilist(want, self.page)));
     }
 
-    /// By name: characters and shows; photographs only if nobody is called that.
+    /// `what`: "tall" ones for the list, a "pool" of banners for it, or "walls",
+    /// each a set with the picture of yours.
+    fn ask_wallhaven(&mut self, jobs: &mut Vec<Job>, what: &str, words: &str, colour: Option<Rgb>) {
+        if let Some(url) = wallhaven(words, what != "tall", colour, self.page) {
+            self.question(jobs, what, url, Body::None);
+        }
+    }
+
+    /// By name: characters, shows and drawings; photographs only if nobody is
+    /// called that.
     fn by_name(&mut self, name: &str) -> Vec<Job> {
-        let name = name.trim().to_owned();
-        self.start(name.clone());
-        let mut jobs = Vec::new();
-        self.ask_anilist(&mut jobs, Want::Named(&name));
-        jobs
+        self.begin(name.trim(), Asked::Named)
     }
 
-    fn shelf(&mut self, name: &str, shelf: &Shelf) -> Vec<Job> {
-        self.start(name.to_owned());
+    /// The page of the list that is next.
+    fn ask(&mut self) -> Vec<Job> {
         let mut jobs = Vec::new();
-        match shelf {
-            Shelf::Ask(want) => self.ask_anilist(&mut jobs, *want),
-            Shelf::Colour(c) => {
-                self.near = Some(crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1));
-                self.loved(&mut jobs);
+        match self.asked {
+            Asked::Once => {}
+            Asked::Named => {
+                let name = self.title.clone();
+                self.ask_anilist(&mut jobs, "named", Want::Named(&name));
+                self.ask_wallhaven(&mut jobs, "tall", &name, None);
+                self.ask_wallhaven(&mut jobs, "pool", &name, None);
             }
+            // After what you like most: two of it, and what everybody does.
+            Asked::Recommended => {
+                let likes = shelf::get(|s| if s.personal { s.favourites(4) } else { Vec::new() });
+                let likes: Vec<&String> = likes.iter().filter(|l| *l != "anime").take(2).collect();
+                for like in &likes {
+                    self.ask_anilist(&mut jobs, "anilist", Want::Named(like));
+                    self.ask_wallhaven(&mut jobs, "tall", like, None);
+                }
+                if likes.is_empty() {
+                    self.ask_anilist(&mut jobs, "anilist", Want::Trending);
+                }
+                self.ask_anilist(&mut jobs, "anilist", Want::Loved);
+                self.ask_wallhaven(&mut jobs, "tall", "anime", None);
+                self.ask_wallhaven(&mut jobs, "pool", "anime", None);
+            }
+            Asked::Shelf(i) => {
+                let (_, shelf, words) = &SHELVES[i];
+                let colour = match shelf {
+                    Shelf::Ask(want) => {
+                        self.ask_anilist(&mut jobs, "anilist", *want);
+                        None
+                    }
+                    Shelf::Colour(c) => {
+                        self.near = Some(crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1));
+                        self.ask_anilist(&mut jobs, "anilist", Want::Loved);
+                        Some(*c)
+                    }
+                };
+                self.ask_wallhaven(&mut jobs, "tall", words, colour);
+                self.ask_wallhaven(&mut jobs, "pool", words, colour);
+            }
+            Asked::Mine { banners } => self.ask_like_mine(banners, &mut jobs),
         }
-        jobs
-    }
-
-    /// Enough characters that some are in any colours.
-    fn loved(&mut self, jobs: &mut Vec<Job>) {
-        for page in 1..=3 {
-            self.ask_anilist(jobs, Want::Loved(page));
-        }
-    }
-
-    /// After what you like most: two of it, or what everybody does.
-    fn recommended(&mut self) -> Vec<Job> {
-        let likes = shelf::get(|s| if s.personal { s.favourites(4) } else { Vec::new() });
-        self.start("Recommended for you".to_owned());
-        let mut jobs = Vec::new();
-        for like in likes.iter().filter(|l| *l != "anime").take(2) {
-            self.question(&mut jobs, "anilist", "https://graphql.anilist.co".into(), Body::Json(anilist(Want::Named(like))));
-        }
-        let want = if jobs.is_empty() { Want::Trending } else { Want::Loved(1) };
-        self.ask_anilist(&mut jobs, want);
         jobs
     }
 
     /// Like your picture, the nearest colours first: characters for a drawn one,
-    /// photographs for a photograph; or banners for it.
+    /// photographs for a photograph; or banners for it, a set with each.
     fn like_mine(&mut self, banners: bool) -> Vec<Job> {
-        let Some(mine) = &self.mine else { return Vec::new() };
-        let (words, colours) = (mine.words.clone(), mine.colours);
-        self.start(if banners { "Matching banners" } else { "Like your picture" }.to_owned());
-        self.near = Some(colours);
-        let mut jobs = Vec::new();
+        if self.mine.is_none() {
+            return Vec::new();
+        }
+        let jobs = self.begin(if banners { "Sets for your picture" } else { "Like your picture" }, Asked::Mine { banners });
         if banners {
-            self.ask_anilist(&mut jobs, Want::Banners(1));
-            self.ask_anilist(&mut jobs, Want::Banners(2));
-        } else {
-            if !words.contains(&"illustration") {
-                let words: Vec<_> = words.into_iter().filter(|w| *w != "aesthetic").collect();
-                if let Some(url) = openverse(&format!("{} portrait", words.join(" ")), false) {
-                    self.question(&mut jobs, "photos", url, Body::None);
-                }
-            }
-            self.loved(&mut jobs);
+            self.open = self.complete();
         }
         jobs
+    }
+
+    fn ask_like_mine(&mut self, banners: bool, jobs: &mut Vec<Job>) {
+        let Some(mine) = &self.mine else { return };
+        let (words, colours) = (mine.words.clone(), mine.colours);
+        self.near = Some(colours);
+        let drawn = words.contains(&"illustration");
+        if banners {
+            // (What it was found by: then its own show's are there too.)
+            let name = self.typed.trim().to_owned();
+            if !name.is_empty() {
+                self.ask_anilist(jobs, "kin", Want::Named(&name));
+                self.ask_wallhaven(jobs, "walls", &name, None);
+            }
+            // By both of the colours that stand out in it.
+            for colour in [colours[1], colours[2]] {
+                self.ask_wallhaven(jobs, "walls", if drawn { "anime" } else { "" }, Some(colour));
+            }
+            self.ask_anilist(jobs, "banners", Want::Banners);
+            if !drawn {
+                if let Some(url) = openverse(&format!("{} wallpaper", words.join(" ")), true) {
+                    self.question(jobs, "wide", url, Body::None);
+                }
+            }
+        } else {
+            if !drawn {
+                let words: Vec<_> = words.into_iter().filter(|w| *w != "aesthetic").collect();
+                if let Some(url) = openverse(&format!("{} portrait", words.join(" ")), false) {
+                    self.question(jobs, "photos", url, Body::None);
+                }
+            }
+            self.ask_anilist(jobs, "anilist", Want::Loved);
+            self.ask_wallhaven(jobs, "tall", "anime", Some(colours[1]));
+            self.ask_wallhaven(jobs, "pool", "anime", Some(colours[1]));
+        }
     }
 
     fn answered(&mut self, tag: &str, result: Result<Value, String>, jobs: &mut Vec<Job>) {
@@ -506,7 +611,8 @@ impl Studio {
                 if turn == Some(self.turn) {
                     let who = match what {
                         "trace" => "trace.moe",
-                        "photos" => "Openverse",
+                        "photos" | "wide" => "Openverse",
+                        "tall" | "pool" | "walls" => "Wallhaven",
                         _ => "AniList",
                     };
                     let e = format!("{who}: {}", tr(&e));
@@ -533,14 +639,36 @@ impl Studio {
                 }
                 Vec::new()
             }
-            "banners" => from_anilist(&v).into_iter().filter(|s| s.banner.is_some()).map(|s| Set { avatar: None, ..s }).collect(),
+            "banners" | "kin" => {
+                let sets: Vec<Set> = from_anilist(&v).into_iter().filter(|s| s.banner.is_some()).map(|s| Set { avatar: None, ..s }).collect();
+                if what == "kin" {
+                    self.kin.extend(sets.iter().flat_map(Set::pics).map(|p| p.full.clone()));
+                }
+                sets
+            }
+            "pool" => {
+                let new = from_wallhaven(&v);
+                // (Of a name there may be hardly any.)
+                if new.len() < 8 && self.page == 1 && !tag.contains("q=anime&") {
+                    self.ask_wallhaven(jobs, "pool", "anime", None);
+                }
+                self.pool.extend(new);
+                self.paired.retain(|_, p| p.is_some());
+                Vec::new()
+            }
+            "tall" => {
+                let tags = vec![if self.asked == Asked::Named { self.title.clone() } else { "anime".into() }];
+                from_wallhaven(&v).into_iter().map(|p| Set { name: "Wallhaven".into(), tags: tags.clone(), avatar: Some(p), ..Set::default() }).collect()
+            }
+            "walls" => from_wallhaven(&v).into_iter().map(|p| Set { name: "Wallhaven".into(), banner: Some(p), ..Set::default() }).collect(),
+            "wide" => from_openverse(&v).into_iter().map(|p| Set { name: p.credit.split(" · ").next().unwrap_or_default().to_owned(), banner: Some(p), ..Set::default() }).collect(),
             "photos" => {
                 let tags = vec![self.title.clone()];
                 from_openverse(&v).into_iter().map(|p| Set { name: p.credit.split(" · ").next().unwrap_or_default().to_owned(), tags: tags.clone(), avatar: Some(p), ..Set::default() }).collect()
             }
             _ => from_anilist(&v),
         };
-        if what == "named" && new.is_empty() && !self.photos {
+        if what == "named" && new.is_empty() && !self.photos && self.page == 1 {
             self.photos = true;
             if let Some(url) = openverse(&self.title.clone(), false) {
                 self.question(jobs, "photos", url, Body::None);
@@ -573,24 +701,63 @@ impl Studio {
         }
     }
 
-    /// The set's banner is worn: picked by hand, or its colours go with the
-    /// avatar's. Else one made of the avatar is.
-    fn banner_fits(&self, set: &Set) -> bool {
-        match &set.banner {
-            None => false,
-            Some(_) if set.chosen => true,
-            Some(_) if set.avatar.is_none() => true,
-            Some(b) => self.set_colours(set).zip(self.colours(b)).is_some_and(|(a, b)| crate::palette::apart(a, b) < FITS),
+    /// Finds the banner of each set in the list whose avatar is here: its show's
+    /// or one of the pool, the nearest in colour, and not the same for all.
+    fn pair(&mut self) {
+        let here = |p: &Pic| self.pictures.get(&p.thumb).is_some_and(|s| !matches!(s, Shown::Coming));
+        let asking = self.waiting.iter().any(|w| w.split('|').nth(1) == Some("pool"));
+        if self.view != View::Found || asking || !self.pool.iter().all(here) {
+            return;
         }
+        let pool: Vec<(&Pic, Scheme)> = self.pool.iter().filter_map(|p| Some((p, self.colours(p)?))).collect();
+        let mut used: HashMap<String, u32> = HashMap::new();
+        for p in self.paired.values().flatten() {
+            *used.entry(p.full.clone()).or_default() += 1;
+        }
+        let mut new = Vec::new();
+        for s in self.found.iter().filter(|s| s.banner.as_ref().is_none_or(here)) {
+            let Some((avatar, colours)) = s.avatar.as_ref().and_then(|a| Some((a, self.colours(a)?))) else { continue };
+            if self.paired.contains_key(&avatar.full) {
+                continue;
+            }
+            let own = s.banner.iter().filter_map(|b| Some((b, self.colours(b)?)));
+            let score = |c: Scheme, k: f64, p: &Pic| crate::palette::apart(colours, c) * k + 0.12 * f64::from(used.get(&p.full).copied().unwrap_or(0));
+            let all = own.map(|(p, c)| (score(c, 0.55, p), p)).chain(pool.iter().map(|(p, c)| (score(*c, 1.0, p), *p)));
+            let best = all.filter(|(_, p)| p.full != avatar.full).min_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1.clone());
+            if let Some(b) = &best {
+                *used.entry(b.full.clone()).or_default() += 1;
+            }
+            new.push((avatar.full.clone(), best));
+        }
+        self.paired.extend(new);
     }
 
-    /// The pictures the list needs now. In the order of colours the banners can
-    /// wait until it is known whose they are.
+    /// `set` with the banner that was found for it. (One that was saved, or put
+    /// together by hand, stays as it is.)
+    fn dressed(&self, set: &Set) -> Set {
+        let Some(avatar) = set.avatar.as_ref().filter(|_| self.view == View::Found && !set.chosen) else { return set.clone() };
+        let banner = self.paired.get(&avatar.full).cloned().flatten();
+        Set { chosen: banner.is_some(), banner, ..set.clone() }
+    }
+
+    /// The same, with other banners to go through: its shows', then the nearest
+    /// of the pool.
+    fn opened(&self, set: &Set) -> Set {
+        let mut set = self.dressed(set);
+        if let Some(colours) = self.set_colours(&set) {
+            let mut near: Vec<(f64, &Pic)> = self.pool.iter().filter_map(|p| Some((crate::palette::apart(colours, self.colours(p)?), p))).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            set.options.extend(near.into_iter().take(12).map(|n| n.1.clone()));
+        }
+        set
+    }
+
+    /// The pictures that are needed whatever is in sight: all of a list that is
+    /// put in the order of colours, and the banners for the others.
     fn wanted(&self, list: &[Set]) -> Vec<String> {
-        let ranked = self.near.is_none() || self.settled || self.view != View::Found;
-        let mains = list.iter().filter_map(|s| self.main(s));
-        let banners = list.iter().filter(|s| ranked && s.avatar.is_some()).filter_map(|s| s.banner.as_ref());
-        mains.chain(banners).map(|p| p.thumb.clone()).collect()
+        let ranking = self.near.is_some() && !self.settled && self.view == View::Found;
+        let mains = list.iter().filter(|_| ranking).filter_map(|s| self.main(s));
+        mains.chain(&self.pool).map(|p| p.thumb.clone()).collect()
     }
 
     /// Once every picture is here (or won't be), the nearest in colour come
@@ -599,16 +766,27 @@ impl Studio {
         let done = |s: &Set| self.main(s).is_none_or(|p| matches!(self.pictures.get(&p.thumb), Some(Shown::Here { .. } | Shown::Gone(_))));
         let Some(near) = self.near.filter(|_| !self.settled && self.waiting.is_empty() && !self.found.is_empty() && self.found.iter().all(done)) else { return };
         self.settled = true;
-        let mut all: Vec<(f64, Set)> = std::mem::take(&mut self.found).into_iter().filter_map(|s| Some((crate::palette::apart(near, self.colours(self.main(&s)?)?), s))).collect();
+        let mut all: Vec<(f64, Set)> = std::mem::take(&mut self.found).into_iter().filter_map(|s| {
+            let main = self.main(&s)?;
+            let apart = crate::palette::apart(near, self.colours(main)?);
+            Some((if self.kin.contains(&main.full) { apart * 0.6 } else { apart }, s))
+        }).collect();
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let keep = all.iter().take_while(|s| s.0 < 0.9).count().clamp(6, 24);
+        let keep = all.iter().take_while(|s| s.0 < 0.9).count().clamp(6, 40 * usize::from(self.page));
         self.found = all.into_iter().take(keep).map(|s| s.1).collect();
+        // (The open one has waited for its banner.)
+        if self.open.as_ref().is_some_and(|o| o.avatar.is_none() && o.banner.is_none()) {
+            self.open = self.complete();
+        }
     }
 
-    /// Your picture as the avatar, with a banner made of it.
+    /// Your picture as the avatar, with the banner that was found to go with it
+    /// best. Until there is one, one is made of the picture.
     fn complete(&self) -> Option<Set> {
         let mine = self.mine.as_ref()?;
-        Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), ..Set::default() })
+        let options: Vec<Pic> = self.found.iter().filter(|s| self.settled && s.avatar.is_none()).filter_map(|s| s.banner.clone()).take(12).collect();
+        let banner = options.first().cloned();
+        Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), avatar: None, chosen: banner.is_some(), banner, options })
     }
 
     fn take_mine(&mut self, ctx: &egui::Context, bytes: Vec<u8>) -> Result<(), String> {
@@ -625,7 +803,6 @@ impl Studio {
             jpeg: jpeg.into_inner().into(),
             file: bytes,
         });
-        self.open = self.complete();
         Ok(())
     }
 }
@@ -665,10 +842,10 @@ impl RustCord {
             Answer::Whole { url, result } if studio.link.as_ref() == Some(&url) => {
                 studio.link = None;
                 match result.and_then(|b| studio.take_mine(ctx, b)) {
-                    Ok(()) => {
-                        let open = studio.open.take();
-                        jobs.extend(studio.like_mine(false));
-                        studio.open = open;
+                    Ok(()) => jobs.extend(studio.like_mine(true)),
+                    // (The page itself still can be shown, and the picture pressed there.)
+                    Err(_) if pins::is_page(&url) => {
+                        studio.pins.show(url, false);
                     }
                     Err(e) => studio.errors.push(tr(&e).to_owned()),
                 }
@@ -689,6 +866,13 @@ impl RustCord {
     pub(super) fn studio_take_link(&mut self, url: String) {
         let studio = &mut self.glass.studio;
         studio.pins.open = false;
+        if let Some(open) = studio.open.as_mut().filter(|_| studio.pins.banner) {
+            let pic = Pic { thumb: url.clone(), full: url, page: String::new(), credit: "Pinterest".into() };
+            open.options.retain(|o| *o != pic);
+            open.options.insert(0, pic.clone());
+            (open.banner, open.chosen) = (Some(pic), true);
+            return;
+        }
         studio.errors.clear();
         studio.link = Some(url.clone());
         self.studio_send(vec![Job::Whole(url)]);
@@ -749,13 +933,16 @@ impl RustCord {
             let r = ui.add(TextEdit::singleline(&mut studio.typed).id(Id::new("glass_pins_search")).hint_text(tr("Search Pinterest")).desired_width(260.0).char_limit(120).margin(vec2(10.0, 8.0)));
             let go = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if Button::primary("Search").size(Size::Sm).show(ui, t).clicked() || go {
-                studio.pins.go = Some(pins::search_page(&studio.typed));
+                studio.pins.go = Some(pins::search_page(&studio.typed, studio.pins.banner));
+            }
+            if small_button("In the browser").show(ui, t).on_hover_text(tr("Copy a picture's link there and paste it here: it loads by itself.")).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(pins::search_page(&studio.typed, studio.pins.banner)));
             }
             if small_button("Sign out").show(ui, t).clicked() {
                 pins::sign_out(&mut studio.pins);
             }
         });
-        note(ui, t, "Sign in on the page as you always do. Point at a picture and press \"Use this picture\": its colours, a banner and the rest of the set are made at once.");
+        note(ui, t, if studio.pins.banner { "Press a wide picture: it becomes the banner of your set." } else { "Sign in on the page once, as you always do. Then press any picture: it comes here at once, with banners that go with it." });
         ui.add_space(6.0);
         let clip = ui.clip_rect();
         let rect = Rect::from_min_max(ui.cursor().min, pos2(ui.max_rect().right().min(clip.right()), clip.bottom() - 16.0));
@@ -766,12 +953,12 @@ impl RustCord {
         ui.painter().rect_filled(rect, 8.0, t.bg_hover);
         match &studio.pins.error {
             Some(e) => {
-                let text = format!("{}\n{e}", tr("The page didn't open here. Use \"In the browser\" on the page before."));
+                let text = format!("{}\n{e}", tr("The page didn't open here. Use \"In the browser\" above."));
                 ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_normal);
             }
             None => drop(ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Pinterest…", medium(16.0), t.text_muted)),
         }
-        studio.pins.label = tr("Use this picture").to_owned();
+        studio.pins.label = tr(if studio.pins.banner { "Use as the banner" } else { "Use this picture" }).to_owned();
         studio.pins.place = (!covered).then_some(rect);
     }
 
@@ -782,7 +969,7 @@ impl RustCord {
         }
         let studio = &mut self.glass.studio;
         if !studio.started {
-            jobs.extend(studio.recommended());
+            jobs.extend(studio.begin("Recommended for you", Asked::Recommended));
         }
 
         let mut go = false;
@@ -790,18 +977,25 @@ impl RustCord {
             ui.spacing_mut().item_spacing.x = 8.0;
             let r = ui.add(TextEdit::singleline(&mut studio.typed).id(Id::new("glass_studio_search")).hint_text(tr("A character, a style, or a picture's link")).desired_width(330.0).char_limit(600).margin(vec2(10.0, 8.0)));
             go = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            // (A link needs no press.)
+            go |= pasted(ui, &r) && studio.typed.trim().starts_with("https://");
             go |= Button::primary("Search").size(Size::Sm).enabled(!studio.typed.trim().is_empty()).show(ui, t).clicked();
+            if Button::secondary("Pinterest…").size(Size::Sm).show(ui, t).clicked() {
+                studio.pins.show(pins::search_page(&studio.typed, false), false);
+            }
             if Button::secondary("Search by picture…").size(Size::Sm).show(ui, t).clicked() {
                 let picked = rfd::FileDialog::new().set_title(tr("Choose a Picture")).add_filter(tr("Pictures"), &["png", "jpg", "jpeg", "webp", "gif"]).pick_file();
-                if let Some(Err(e)) = picked.map(|p| std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| studio.take_mine(ui.ctx(), b))) {
-                    studio.errors.push(tr(&e).to_owned());
+                match picked.map(|p| std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| studio.take_mine(ui.ctx(), b))) {
+                    Some(Ok(())) => jobs.extend(studio.like_mine(true)),
+                    Some(Err(e)) => studio.errors.push(tr(&e).to_owned()),
+                    None => {}
                 }
             }
         });
         if go && studio.typed.trim().starts_with("https://") {
             let link = std::mem::take(&mut studio.typed).trim().to_owned();
             studio.errors.clear();
-            jobs.push(Job::Whole(link.clone()));
+            jobs.push(Job::Link(link.clone()));
             studio.link = Some(link);
         } else if go && !studio.typed.trim().is_empty() {
             let typed = studio.typed.clone();
@@ -826,16 +1020,16 @@ impl RustCord {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let small = small_button;
             if small("Recommended for you").show(ui, t).clicked() {
-                jobs.extend(studio.recommended());
+                jobs.extend(studio.begin("Recommended for you", Asked::Recommended));
             }
-            for (name, shelf) in &SHELVES {
+            for (i, (name, ..)) in SHELVES.iter().enumerate() {
                 if small(name).show(ui, t).clicked() {
-                    jobs.extend(studio.shelf(name, shelf));
+                    jobs.extend(studio.begin(name, Asked::Shelf(i)));
                 }
             }
             if small("Surprise me").show(ui, t).clicked() {
-                let (name, shelf) = &SHELVES[rand::random::<usize>() % SHELVES.len()];
-                jobs.extend(studio.shelf(name, shelf));
+                let i = rand::random::<usize>() % SHELVES.len();
+                jobs.extend(studio.begin(SHELVES[i].0, Asked::Shelf(i)));
             }
             if small("★ Favourites").show(ui, t).clicked() {
                 studio.view = View::Favourites;
@@ -846,7 +1040,9 @@ impl RustCord {
                 studio.open = None;
             }
         });
-        pinterest_card(ui, t, studio);
+        if studio.link.is_some() {
+            note(ui, t, "Getting the pictures…");
+        }
         let mut wear = None;
         jobs.extend(mine_ui(ui, t, studio, &mut wear));
 
@@ -856,6 +1052,7 @@ impl RustCord {
             View::Favourites => shelf::get(|s| s.sets.clone()),
             View::Seen => shelf::get(|s| s.seen.clone()),
         };
+        studio.pair();
         let mut wanted = studio.wanted(&list);
         let mut use_it = None;
         if let Some(open) = studio.open.clone() {
@@ -887,16 +1084,29 @@ impl RustCord {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
             for set in list.iter().filter(|_| !ranking) {
-                if card(ui, t, studio, set) {
-                    shelf::edit(|s| s.looked(set));
-                    studio.open = Some(set.clone());
+                if card(ui, t, studio, set, &mut wanted) {
+                    let set = studio.opened(set);
+                    shelf::edit(|s| s.looked(&set));
+                    studio.open = Some(set);
                 }
             }
         });
+        if studio.view == View::Found && !ranking && !list.is_empty() && studio.asked != Asked::Once {
+            ui.add_space(8.0);
+            if !studio.waiting.is_empty() {
+                note(ui, t, "Searching…");
+            } else if studio.page < MOST_PAGES && Button::primary("More pictures").show(ui, t).clicked() {
+                jobs.extend(studio.more());
+            }
+        }
+        if studio.pictures.len() > MOST_PICTURES {
+            let keep: HashSet<&String> = wanted.iter().collect();
+            studio.pictures.retain(|url, p| keep.contains(url) || matches!(p, Shown::Coming));
+        }
         // (A few at a time, and each once.)
         let mut coming = studio.pictures.values().filter(|p| matches!(p, Shown::Coming)).count();
         for url in wanted {
-            if coming >= 12 {
+            if coming >= 16 {
                 break;
             }
             if !studio.pictures.contains_key(&url) {
@@ -922,7 +1132,7 @@ impl RustCord {
             shelf::edit(shelf::Shelf::forget);
         }
         ui.add_space(8.0);
-        note(ui, t, "Pictures come from AniList, Openverse and Pinterest, and stay theirs: each has its source on it. Use what you are allowed to.");
+        note(ui, t, "Pictures come from AniList, Wallhaven, Openverse and Pinterest, and stay theirs: each has its source on it. Use what you are allowed to.");
 
         if let Some(c) = wear {
             self.studio_wear(c);
@@ -963,16 +1173,13 @@ fn mine_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, wear: &mut Option<Scheme
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     let small = small_button;
                     if Button::primary("Complete set").size(Size::Sm).show(ui, t).clicked() {
-                        studio.open = studio.complete();
+                        jobs.extend(studio.like_mine(true));
                     }
                     if small("Its colours on everything").show(ui, t).clicked() {
                         *wear = Some(colours);
                     }
                     if small("Characters like it").show(ui, t).clicked() {
                         jobs.extend(studio.like_mine(false));
-                    }
-                    if small("Matching banners").show(ui, t).clicked() {
-                        jobs.extend(studio.like_mine(true));
                     }
                     if small("Which anime is this?").show(ui, t).on_hover_text(tr("Sends a small copy of the picture to trace.moe, which knows scenes of anime.")).clicked() {
                         studio.start("Which anime is this?".to_owned());
@@ -989,6 +1196,11 @@ fn mine_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, wear: &mut Option<Scheme
     jobs
 }
 
+/// Something was pasted into `r` just now.
+pub(super) fn pasted(ui: &Ui, r: &egui::Response) -> bool {
+    r.changed() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))))
+}
+
 fn small_button(label: &str) -> Button<'_> {
     Button::secondary(label).size(Size::Sm)
 }
@@ -996,13 +1208,24 @@ fn small_button(label: &str) -> Button<'_> {
 const CARD: egui::Vec2 = vec2(216.0, 186.0);
 
 /// A set as a small profile. True when it is clicked.
-fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set) -> bool {
+/// `wanted`: the pictures it needs, once it is in sight or nearly.
+fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set, wanted: &mut Vec<String>) -> bool {
     let (rect, r) = ui.allocate_exact_size(CARD, Sense::click());
+    if !rect.expand(500.0).intersects(ui.clip_rect()) {
+        return false;
+    }
+    wanted.extend(set.pics().map(|p| p.thumb.clone()));
     if !ui.is_rect_visible(rect) {
         return false;
     }
+    // (Its banner is being looked for: not the made one until then.)
+    let looking = studio.view == View::Found && set.avatar.as_ref().is_some_and(|a| !studio.paired.contains_key(&a.full));
+    let set = &studio.dressed(set);
+    wanted.extend(set.banner.iter().map(|p| p.thumb.clone()));
     let of = |p: &Option<Pic>| p.as_ref().and_then(|p| studio.pictures.get(&p.thumb));
-    let (avatar, banner) = (of(&set.avatar), of(&set.banner).filter(|_| studio.banner_fits(set)));
+    let (avatar, banner) = (of(&set.avatar), of(&set.banner));
+    // (Yours, in a set without one.)
+    let mine = studio.mine.as_ref().filter(|_| set.avatar.is_none());
     let colours = studio.set_colours(set);
     let [dark, main, second, _] = colours.map_or([t.bg_hover; 4], |p| p.map(rgb));
     let p = ui.painter();
@@ -1012,18 +1235,21 @@ fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set) -> bool {
     match banner {
         Some(Shown::Here { texture, size, .. }) => cover(ui, top, corners, texture.id(), *size, false),
         _ => match avatar {
-            Some(Shown::Here { made, .. }) => cover(ui, top, corners, made.id(), [340, 120], false),
+            Some(Shown::Here { made, .. }) if !looking => cover(ui, top, corners, made.id(), [340, 120], false),
             _ => drop(p.rect_filled(top, corners, main.gamma_multiply(0.8))),
         },
     }
     let av = Rect::from_center_size(pos2(rect.left() + 46.0, top.bottom()), vec2(64.0, 64.0));
     match (avatar, &set.avatar) {
         (Some(Shown::Here { texture, size, .. }), _) => cover(ui, av, 32.0, texture.id(), *size, true),
-        // (A banner alone.)
-        (_, None) => {}
+        (_, None) => {
+            if let Some(m) = mine {
+                cover(ui, av, 32.0, m.texture.id(), m.size, true);
+            }
+        }
         _ => drop(p.rect_filled(av, 32.0, t.bg_selected)),
     }
-    if set.avatar.is_some() {
+    if set.avatar.is_some() || mine.is_some() {
         p.circle_stroke(av.center(), 33.0, Stroke::new(3.0_f32, second));
     }
     if matches!(avatar.or(banner), None | Some(Shown::Coming)) {
@@ -1064,7 +1290,7 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
     // (Yours, in a set without one.)
     let mine = studio.mine.as_ref().filter(|_| set.avatar.is_none()).map(|m| (m.texture.id(), m.size, m.made.id()));
     let avatar: Option<Held> = here(&set.avatar).or(mine);
-    let banner = here(&set.banner).filter(|_| studio.banner_fits(set)).map(|b| (b.0, b.1)).or(avatar.map(|a| (a.2, [340, 120])));
+    let banner = here(&set.banner).map(|b| (b.0, b.1)).or(avatar.map(|a| (a.2, [340, 120])));
     let colours = studio.set_colours(set);
     let palette = colours.unwrap_or([[16, 17, 24], [60, 64, 90], [90, 96, 130], [225, 228, 238]]);
     let mood = model::moods_for(palette[1])[0].0;
@@ -1125,18 +1351,19 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
                     if small("Another banner").enabled(!set.options.is_empty() && avatar.is_some()).show(ui, t).clicked() {
                         studio.open = Some(next_banner(set));
                     }
+                    if small("Banner from Pinterest").enabled(avatar.is_some()).show(ui, t).clicked() {
+                        studio.pins.show(pins::search_page(&studio.typed, true), true);
+                    }
                     if small("Search on Pinterest").show(ui, t).clicked() {
-                        studio.pins.go = Some(pins::search_page(&set.name));
-                        studio.pins.open = true;
+                        studio.pins.show(pins::search_page(set.tags.first().map_or("", |t| t), false), false);
                     }
                     close = small("Close").show(ui, t).clicked();
                 });
                 ui.label(RichText::new(trf("Falling shapes that go with it: {name}", &[("name", &tr(mood))])).size(12.5).color(t.text_muted));
-                if !studio.banner_fits(set) {
+                if set.banner.is_none() {
                     note(ui, t, "The banner is made of the picture itself, so that it goes with it.");
                 }
-                let banner = Some(&set.banner).filter(|_| studio.banner_fits(set)).unwrap_or(&None);
-                for (what, pic) in [("Avatar", &set.avatar), ("Banner", banner)] {
+                for (what, pic) in [("Avatar", &set.avatar), ("Banner", &set.banner)] {
                     let Some(pic) = pic else { continue };
                     if let Some(Shown::Gone(e)) = studio.pictures.get(&pic.thumb) {
                         ui.label(RichText::new(format!("{}: {}", tr(what), tr(e))).size(12.5).color(t.danger));
@@ -1171,43 +1398,11 @@ fn similar(studio: &mut Studio, set: &Set, colours: Option<Scheme>) -> Vec<Job> 
     jobs
 }
 
-/// The banner after this one: the made one, then each of the shows', and round again.
+/// The banner after this one, and round again.
 fn next_banner(set: &Set) -> Set {
-    let now = set.banner.as_ref().filter(|_| set.chosen).and_then(|b| set.options.iter().position(|o| o == b));
-    let next = match now {
-        Some(i) => set.options.get(i + 1),
-        // (The first press: from whatever is there to one picked by hand.)
-        None => set.options.first(),
-    };
+    let now = set.banner.as_ref().and_then(|b| set.options.iter().position(|o| o == b));
+    let next = set.options.get(now.map_or(0, |i| (i + 1) % set.options.len()));
     Set { banner: next.cloned(), chosen: next.is_some(), ..set.clone() }
-}
-
-/// Pinterest, on the studio's first page.
-fn pinterest_card(ui: &mut Ui, t: &Theme, studio: &mut Studio) {
-    ui.add_space(8.0);
-    Frame::none().fill(Color32::from_rgb(0xe6, 0x00, 0x23).gamma_multiply(0.22)).rounding(12.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let (dot, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 17.0, Color32::from_rgb(0xe6, 0x00, 0x23));
-            ui.painter().text(dot.center(), Align2::CENTER_CENTER, "P", bold_font(19.0), Color32::WHITE);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
-                ui.label(RichText::new(tr("Pick from Pinterest: sign in, search, press a picture, and its whole set is made.")).size(13.5).color(t.header_primary));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if Button::primary("Open Pinterest").size(Size::Sm).show(ui, t).clicked() {
-                        studio.pins.go = Some(pins::search_page(&studio.typed));
-                        (studio.pins.open, studio.pins.error) = (true, None);
-                    }
-                    if small_button("In the browser").show(ui, t).on_hover_text(tr("Copy a picture's address there and paste it into the search here.")).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(pins::search_page(&studio.typed)));
-                    }
-                });
-            });
-        });
-    });
 }
 
 #[cfg(test)]
@@ -1232,13 +1427,13 @@ mod tests {
         assert_eq!(sets[0].tags, ["Gojo", "Jujutsu", "anime"]);
         assert!(from_anilist(&json!({ "errors": [] })).is_empty());
         assert_eq!(sets[0].options.len(), 1);
-        for q in [Want::Trending, Want::Loved(2), Want::Genre("Horror"), Want::Tag("Space"), Want::Banners(1), Want::Named("Gojo \"x\"")] {
-            let q = anilist(q);
+        for q in [Want::Trending, Want::Loved, Want::Genre("Horror"), Want::Tag("Space"), Want::Banners, Want::Named("Gojo \"x\"")] {
+            let q = anilist(q, 2);
             let text = q["query"].as_str().unwrap();
             assert_eq!(text.matches('{').count(), text.matches('}').count(), "{text}");
             assert_eq!(text.matches('(').count(), text.matches(')').count(), "{text}");
         }
-        assert_eq!(anilist(Want::Named("Gojo \"x\""))["variables"]["q"], "Gojo \"x\"", "what is typed is never part of the question");
+        assert_eq!(anilist(Want::Named("Gojo \"x\""), 1)["variables"]["q"], "Gojo \"x\"", "what is typed is never part of the question");
     }
 
     #[test]
@@ -1274,7 +1469,7 @@ mod tests {
     }
 
     #[test]
-    fn a_banner_is_the_shows_only_where_it_goes_with_the_picture() {
+    fn a_banner_is_another_picture_that_goes_with_the_avatar() {
         let ctx = egui::Context::default();
         let mut s = Studio::default();
         let pic = |n: &str| Pic { thumb: n.into(), full: n.into(), ..Pic::default() };
@@ -1283,25 +1478,61 @@ mod tests {
             s.pictures.insert(n.into(), Shown::Here { texture: t(), size: [1, 1], colours: crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1), made: t() });
         };
         here("red", [210, 40, 50]);
+        here("pink", [220, 50, 60]);
         here("wine", [170, 30, 60]);
+        here("rose", [180, 34, 62]);
         here("green", [40, 170, 70]);
-        let set = |b: &str| Set { avatar: Some(pic("red")), banner: Some(pic(b)), options: vec![pic("wine"), pic("green")], ..Set::default() };
-        assert!(s.banner_fits(&set("wine")) && !s.banner_fits(&set("green")));
-        assert!(!s.banner_fits(&set("still coming")));
-        // By hand every one can be had, and after the last the made one again.
-        let one = next_banner(&set("green"));
-        let two = next_banner(&one);
-        assert_eq!((one.banner.as_ref(), two.banner.as_ref()), (Some(&pic("wine")), Some(&pic("green"))));
-        assert!(s.banner_fits(&two) && next_banner(&two).banner.is_none());
+        let set = |a: &str, b: Option<&str>| Set { avatar: Some(pic(a)), banner: b.map(pic), ..Set::default() };
+        s.found = vec![set("red", Some("green")), set("pink", None), set("still coming", None)];
+        s.pool = vec![pic("wine"), pic("red"), pic("rose"), pic("late")];
+        s.pair();
+        assert!(s.paired.is_empty(), "not all banners are here yet");
+        s.pictures.insert("late".into(), Shown::Gone(String::new()));
+        s.pair();
+        let of = |s: &Studio, i: usize| s.dressed(&s.found[i]).banner.map(|b| b.full);
+        // Neither its show's, which is in other colours, nor itself; and each its own.
+        let both = [of(&s, 0).unwrap(), of(&s, 1).unwrap()];
+        assert!(!both.contains(&"green".to_owned()) && both[0] != "red" && both[0] != both[1], "{both:?}");
+        assert_eq!(of(&s, 2), None);
+        // Others can be gone through by hand, and round again.
+        let mut open = s.opened(&s.found[0]);
+        assert_eq!(open.options.len(), 3);
+        let first = open.banner.clone();
+        for _ in 0..3 {
+            open = next_banner(&open);
+        }
+        assert_eq!(open.banner, first);
+        assert!(next_banner(&set("red", None)).banner.is_none());
 
         // In the order of colours, once all are here; what isn't near goes last.
-        s.found = vec![set("wine"), Set { avatar: Some(pic("green")), ..Set::default() }, Set { avatar: Some(pic("gone")), ..Set::default() }];
+        s.found = vec![set("red", None), set("green", None), set("gone", None)];
         s.near = Some(crate::palette::scheme(&[30, 180, 60, 255], 1, 1));
+        s.page = 1;
         s.settle();
         assert_eq!(s.found.len(), 3, "one is still on its way");
         s.pictures.insert("gone".into(), Shown::Gone(String::new()));
         s.settle();
         assert_eq!(s.found.iter().map(|f| f.avatar.as_ref().unwrap().full.as_str()).collect::<Vec<_>>(), ["green", "red"]);
+    }
+
+    #[test]
+    fn wallhaven_is_asked_for_and_gives_only_what_is_fit_for_all() {
+        let url = wallhaven("a&b", true, Some([250, 250, 250]), 2).unwrap();
+        assert!(url.contains("q=a%26b&categories=110&purity=100&ratios=16x9") && url.ends_with("page=2&colors=ffffff"), "{url}");
+        let url = wallhaven("Gojo", false, None, 1).unwrap();
+        assert!(url.contains("ratios=portrait&sorting=relevance") && !url.contains("colors"), "{url}");
+        let one = |n: &str, purity: &str, size: u64| json!({ "url": "https://wallhaven.cc/w/x", "path": format!("https://w.wallhaven.cc/full/{n}.jpg"), "purity": purity, "file_size": size, "thumbs": { "original": format!("https://th.wallhaven.cc/orig/{n}.jpg") } });
+        let pics = from_wallhaven(&json!({ "data": [one("a", "sfw", 9), one("b", "sketchy", 9), one("c", "sfw", 40 << 20)] }));
+        assert_eq!(pics.iter().map(|p| p.thumb.as_str()).collect::<Vec<_>>(), ["https://th.wallhaven.cc/orig/a.jpg"]);
+        assert!(from_wallhaven(&json!({ "error": "x" })).is_empty());
+    }
+
+    #[test]
+    fn more_of_a_list_is_its_next_page() {
+        let mut s = Studio::default();
+        let page = |jobs: &[Job], n: u8| jobs.len() == 3 && jobs.iter().all(|j| matches!(j, Job::Ask { tag, .. } if tag.contains(&format!("page={n}")) || tag.contains(&format!("page:{n}"))));
+        assert!(page(&s.by_name("Gojo"), 1) && page(&s.more(), 2));
+        assert!(page(&s.begin("Dark", Asked::Shelf(2)), 1));
     }
 
     #[test]
@@ -1328,7 +1559,7 @@ mod tests {
         assert!(s.found.is_empty());
         // Asked again soon, it is known already: AniList isn't asked twice.
         let again = s.by_name("Gojo");
-        assert!(again.iter().all(|j| !matches!(j, Job::Ask { tag, .. } if tag.contains("anilist"))));
+        assert!(again.iter().all(|j| !matches!(j, Job::Ask { tag, .. } if tag.contains("graphql.anilist"))));
         assert_eq!(s.found.len(), 1);
     }
 }
