@@ -1,39 +1,39 @@
 [
  {
-  "tag_name": "v2.5.5",
+  "tag_name": "v2.6.0",
   "prerelease": false,
   "draft": false,
-  "body": "مصدر جديد Safebooru: فن أنمي أعلى تقييمًا أول، لبروفايلات مميزة (آمنة فقط).",
+  "body": "منشئ باجات: اصنع باجاتك الخاصة (اسم، أيقونة، لون، تلميح، رابط) على بطاقتك، مع معاينة حية.",
   "assets": [
    {
-    "name": "LiquidGlass-2.5.5-linux-x86_64-from-89404da14b2f.glassupdate",
-    "size": 11793428,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.5-linux-x86_64-from-89404da14b2f.glassupdate"
+    "name": "LiquidGlass-2.6.0-linux-x86_64-from-8e0c3567393b.glassupdate",
+    "size": 11962380,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.6.0-linux-x86_64-from-8e0c3567393b.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.5-linux-x86_64-from-d6e8b49a5d36.glassupdate",
-    "size": 11144188,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.5-linux-x86_64-from-d6e8b49a5d36.glassupdate"
+    "name": "LiquidGlass-2.6.0-linux-x86_64-from-d6e8b49a5d36.glassupdate",
+    "size": 12108715,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.6.0-linux-x86_64-from-d6e8b49a5d36.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.5-linux-x86_64.glassupdate",
-    "size": 29374346,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.5-linux-x86_64.glassupdate"
+    "name": "LiquidGlass-2.6.0-linux-x86_64.glassupdate",
+    "size": 29388553,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.6.0-linux-x86_64.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.5-windows-x86_64-from-287c817dda43.glassupdate",
-    "size": 8054341,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.5-windows-x86_64-from-287c817dda43.glassupdate"
+    "name": "LiquidGlass-2.6.0-windows-x86_64-from-998979a7f781.glassupdate",
+    "size": 8685549,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.6.0-windows-x86_64-from-998979a7f781.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.5-windows-x86_64-from-9b66d5982462.glassupdate",
-    "size": 7412481,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.5-windows-x86_64-from-9b66d5982462.glassupdate"
+    "name": "LiquidGlass-2.6.0-windows-x86_64-from-9b66d5982462.glassupdate",
+    "size": 8381787,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.6.0-windows-x86_64-from-9b66d5982462.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.5-windows-x86_64.glassupdate",
-    "size": 26714872,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.5-windows-x86_64.glassupdate"
+    "name": "LiquidGlass-2.6.0-windows-x86_64.glassupdate",
+    "size": 26743325,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.6.0-windows-x86_64.glassupdate"
    }
   ]
  }
