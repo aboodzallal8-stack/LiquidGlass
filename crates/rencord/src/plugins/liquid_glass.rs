@@ -707,8 +707,8 @@ pub struct Bio {
     pub music: String,
     pub accent: Rgb,
     pub accent2: Rgb,
-    /// Discord's avatar decoration around the picture (its file's name).
-    pub decoration: String,
+    /// Discord's avatar decoration, profile effect and nameplate (only you see them).
+    pub effects: Effects,
     /// Discord's badges beside the name, by their ids.
     pub badges: BTreeSet<String>,
     /// Where you are, as you like to say it.
@@ -779,7 +779,7 @@ impl Default for Bio {
             music: String::new(),
             accent: [255, 255, 255],
             accent2: [14, 14, 18],
-            decoration: String::new(),
+            effects: Effects::default(),
             badges: BTreeSet::new(),
             place: String::new(),
             discord: true,
@@ -1199,7 +1199,7 @@ impl Look {
         p.badges.retain(|b| b.len() <= 48);
         // (They become part of an address.)
         self.bio = std::mem::take(&mut self.bio).checked();
-        for (text, slash) in [(&mut self.bio.decoration, false), (&mut p.effects.decoration, false), (&mut p.effects.plate, true), (&mut p.effects.palette, false)] {
+        for (text, slash) in [(&mut self.bio.effects.decoration, false), (&mut self.bio.effects.plate, true), (&mut self.bio.effects.palette, false), (&mut p.effects.decoration, false), (&mut p.effects.plate, true), (&mut p.effects.palette, false)] {
             if text.len() > 160 || !text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-') || slash && c == '/') {
                 text.clear();
             }

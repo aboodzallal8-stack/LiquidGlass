@@ -994,6 +994,7 @@ impl RustCord {
         let answer = match answer {
             // (Asked for by the Profile Builder.)
             Answer::Asked { tag, result } if tag.starts_with(super::bio::TAG) => return self.glass.bio.pictures(&tag, result),
+            Answer::Songs { query, result } => return self.glass.bio.songs_found(&query, result),
             Answer::Real { url, result } => {
                 if self.glass.bio.looked(&url, result, &mut self.glass.look.bio) {
                     self.glass.touched();
@@ -1066,7 +1067,7 @@ impl RustCord {
                 self.studio_use();
             }
             Answer::Update(news) => self.update_news(news),
-            Answer::Real { .. } => {}
+            Answer::Real { .. } | Answer::Songs { .. } => {}
         }
         self.studio_send(jobs);
         ctx.request_repaint();

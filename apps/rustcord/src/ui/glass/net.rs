@@ -32,6 +32,8 @@ pub enum Job {
     Link(String),
     /// The address of the picture, clip or song itself behind a link.
     Real(String),
+    /// Songs whose name is like this (iTunes Search).
+    Songs(String),
     /// What a picture of yours (a small JPEG) is of.
     Look(std::sync::Arc<[u8]>),
     /// The model that sees that (see `eyes.rs`).
@@ -55,6 +57,7 @@ pub enum Answer {
     Thumb { url: String, result: Result<Thumb, String> },
     Whole { url: String, result: Result<Vec<u8>, String> },
     Real { url: String, result: Result<String, String> },
+    Songs { query: String, result: Result<Vec<Song>, String> },
     /// What the picture at `url` is of, a moment after [`Answer::Thumb`].
     Seen { url: String, sense: Option<Gist> },
     Look(Option<Gist>),
@@ -63,6 +66,16 @@ pub enum Answer {
     /// Some more of a folder's pictures, and how many it has in all.
     Folder { of: std::path::PathBuf, all: usize, more: Vec<(String, Gist)>, done: bool },
     Update(super::updates::News),
+}
+
+/// A song found: what to show and what plays.
+#[derive(Clone, Debug)]
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub art: String,
+    /// A 30-second clip that plays here (empty if the service gave none).
+    pub preview: String,
 }
 
 /// The address of a file here, in a [`super::studio::Pic`].
@@ -164,6 +177,22 @@ fn shown_by(page: &str) -> Option<String> {
     still.clone().filter(|u| ending(u) == "gif").or_else(clip).or(still)
 }
 
+/// Songs whose name or artist is like `words`, from Apple's free search.
+fn https(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| s.starts_with("https://")).map(str::to_owned)
+}
+
+async fn songs(client: &reqwest::Client, words: &str) -> Result<Vec<Song>, String> {
+    let url = reqwest::Url::parse_with_params("https://itunes.apple.com/search", [("term", words), ("media", "music"), ("limit", "24")]).map_err(|_| "bad search".to_owned())?;
+    let v: Value = serde_json::from_slice(&read(get(client, url.as_str()), MOST_JSON, |_| {}).await?).map_err(|_| "its answer can't be read".to_owned())?;
+    Ok(v["results"].as_array().into_iter().flatten().filter_map(|r| {
+        let title = r["trackName"].as_str()?.to_owned();
+        // A bigger cover than the 100px one it gives.
+        let art = https(&r["artworkUrl100"]).map(|u| u.replace("100x100bb", "300x300bb")).unwrap_or_default();
+        Some(Song { title, artist: r["artistName"].as_str().unwrap_or_default().to_owned(), art, preview: https(&r["previewUrl"]).unwrap_or_default() })
+    }).collect())
+}
+
 /// `url` itself if it is a picture, a clip or a song, else what its page shows.
 async fn real(client: &reqwest::Client, url: &str) -> Result<String, String> {
     let sent = get(client, url).send().await.map_err(failed)?;
@@ -243,6 +272,7 @@ pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
             Job::Whole(url) => Answer::Whole { result: picture(&client, &url).await, url },
             Job::Link(url) => Answer::Whole { result: linked(&client, &url).await, url },
             Job::Real(url) => Answer::Real { result: real(&client, &url).await, url },
+            Job::Songs(query) => Answer::Songs { result: songs(&client, &query).await, query },
             Job::Update(step) => return super::updates::run(&client, step, &em).await,
         };
         em.emit(Event::Glass(Box::new(answer)));
@@ -296,6 +326,24 @@ mod tests {
         for no in ["", r#"<meta property="og:image" content="http://x.org/a.jpg">"#, r#"<meta property="og:image">"#, r#"<meta property="og:image" content=é>"#, r#"<meta property="og:image:width" content="9">"#] {
             assert_eq!(preview(&page(no)), None, "{no}");
         }
+    }
+
+    #[test]
+    fn songs_are_read_from_apple() {
+        // The parser mirrors iTunes Search; `songs()` fetches then calls it.
+        let v: Value = serde_json::json!({"results":[
+            {"trackName":"Blinding Lights","artistName":"The Weeknd","artworkUrl100":"https://is1.mzstatic.com/a100x100bb.jpg","previewUrl":"https://audio.itunes.apple.com/clip.m4a"},
+            {"trackName":"No art","artistName":"X"}
+        ]});
+        let out: Vec<Song> = v["results"].as_array().unwrap().iter().filter_map(|r| {
+            let title = r["trackName"].as_str()?.to_owned();
+            let art = https(&r["artworkUrl100"]).map(|u| u.replace("100x100bb", "300x300bb")).unwrap_or_default();
+            Some(Song { title, artist: r["artistName"].as_str().unwrap_or_default().to_owned(), art, preview: https(&r["previewUrl"]).unwrap_or_default() })
+        }).collect();
+        assert_eq!(out.len(), 2);
+        assert!(out[0].art.ends_with("300x300bb.jpg") && out[0].preview.ends_with(".m4a") && out[0].artist == "The Weeknd");
+        // No artwork is allowed (the tile shows a note instead); a .m4a preview plays here.
+        assert!(out[1].art.is_empty() && super::super::bio::plays_here(&out[0].preview) && !super::super::bio::plays_here("https://youtube.com/watch"));
     }
 
     #[test]

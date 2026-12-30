@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "3.0.0";
-pub const BUILD: u32 = 20_261_233;
+pub const VERSION: &str = "3.1.0";
+pub const BUILD: u32 = 20_261_234;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
 const KEY: [u8; 32] = [
@@ -38,7 +38,16 @@ const SYSTEM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64"
 const MOST_FILE: usize = 300 << 20;
 const MOST_PROGRAM: u64 = 600 << 20;
 
-const NOTES: [(&str, &[&str]); 19] = [
+const NOTES: [(&str, &[&str]); 20] = [
+    (
+        "3.1.0",
+        &[
+            "The Avatar decoration page now carries all three of Discord's cosmetics, the same picker as Profile and badges: a decoration around your picture, an effect that plays over your card, and a nameplate behind your name",
+            "A song search: type a name, pick the track, and its cover, title, artist and a 30-second clip fill the music — the clip plays right here",
+            "Your avatar can be a face from your own Discord (people you share servers with), not only a web search",
+            "More banners to start from",
+        ],
+    ),
     (
         "3.0.0",
         &[

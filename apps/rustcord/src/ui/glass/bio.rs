@@ -5,7 +5,7 @@
 use super::badges;
 use super::control::{amounts, choice, percent, pixels, subheading, switch};
 use super::model::{self, Bio, BioEffect, BioLayout, Game, LinkCard, Rgb, Section, Social, Work};
-use super::net::{ending, Body, Job};
+use super::net::{ending, Body, Job, Song};
 use super::picker::colour;
 use super::{rgb, studio};
 use crate::app::RustCord;
@@ -14,12 +14,13 @@ use crate::i18n::{tr, trf};
 use crate::style::{bold_font, icon, icon_font, medium, Theme};
 use crate::ui::button::{icon_button, Button, Size};
 use crate::ui::person_look::{self, SCHEME};
+use crate::ui::Plate;
 use crate::ui::settings::note;
-use discord::model::{AvatarDecoration, DisplayNameStyle, Gif, User};
+use discord::model::{AvatarDecoration, Collectibles, DisplayNameStyle, Gif, Id as Sku, Nameplate, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Id, Key, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextEdit, Ui, Vec2};
 use egui::epaint::RectShape;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -175,6 +176,8 @@ struct Found {
 struct Gallery {
     slot: Slot,
     moving: bool,
+    /// Showing avatars of people on your Discord, not a web search.
+    people: bool,
     typed: String,
     /// What was asked for last (None: nothing yet), and when typing changed it.
     asked: Option<(bool, String)>,
@@ -196,6 +199,12 @@ pub struct Desk {
     settled: HashMap<Slot, (String, Instant)>,
     file: Option<(Slot, Receiver<Result<String, String>>)>,
     find: String,
+    people: Vec<Found>,
+    tune: String,
+    tune_edited: Option<Instant>,
+    tune_asked: Option<String>,
+    songs: Vec<Song>,
+    tune_waiting: bool,
 }
 
 /// An address that is a file itself, by its ending.
@@ -274,6 +283,15 @@ impl Desk {
             }
             Err(e) => g.error = Some(e),
         }
+    }
+
+    /// Songs whose name is like what was typed (iTunes Search).
+    pub(super) fn songs_found(&mut self, query: &str, result: Result<Vec<Song>, String>) {
+        if self.tune_asked.as_deref() != Some(query) {
+            return;
+        }
+        self.tune_waiting = false;
+        self.songs = result.unwrap_or_default();
     }
 
     /// GIFs from Discord's own search, for the gallery that asked.
@@ -545,19 +563,20 @@ const TILE: f32 = 58.0;
 const SONG: f32 = 64.0;
 
 /// Draws the profile in `area`, as large as fits up to `most` times its size.
-fn profile(ui: &mut Ui, area: Rect, s: &Shown, most: f32) -> Option<Act> {
+fn profile(ui: &mut Ui, area: Rect, s: &Shown, most: f32) -> (Option<Act>, Rect) {
     // How high it is at its usual size decides how large it can be.
     let usual = laid(ui, area, s, 1.0, false).0;
     let k = most.min((area.height() - 28.0) / usual).min((area.width() - 40.0) / 560.0).max(0.45);
-    let (h, _) = laid(ui, area, s, k, false);
+    let (h, _, _) = laid(ui, area, s, k, false);
     let w = 560.0 * k;
     let top = Rect::from_center_size(area.center(), vec2(w, h.min(area.height())));
-    laid(ui, top, s, k, true).1
+    let (_, act, card) = laid(ui, top, s, k, true);
+    (act, card)
 }
 
 /// The profile `k` times its usual size, from the top of `area` down: how high
 /// it is and what was pressed. It is only measured unless `draw`.
-fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<Act>) {
+fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<Act>, Rect) {
     let bio = s.bio;
     let accent = rgb(bio.accent);
     let (w, pad) = (560.0 * k, PAD * k);
@@ -601,7 +620,7 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
     let has_song = !bio.song.trim().is_empty() || !bio.music.trim().is_empty();
     let all = over + card_h + if has_song { (10.0 + SONG) * k } else { 0.0 };
     if !draw {
-        return (all, None);
+        return (all, None, Rect::NOTHING);
     }
 
     // ---- the card
@@ -619,11 +638,23 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
     if !media(ui, face, Rounding::same(av / 2.0), &bio.avatar, bio.avatar_at, false) {
         crate::ui::paint_avatar(ui, face, s.me.map(|u| u.avatar_or_default(160)), &s.name);
     }
-    if !bio.decoration.is_empty() {
-        let with = User { avatar_decoration_data: Some(AvatarDecoration { asset: bio.decoration.clone(), sku_id: None }), ..User::default() };
+    if !bio.effects.decoration.is_empty() {
+        let with = User { avatar_decoration_data: Some(AvatarDecoration { asset: bio.effects.decoration.clone(), sku_id: None }), ..User::default() };
         if let Some(uri) = crate::ui::decoration_uri(&with, true) {
             quiet(ui, face.expand(av * 0.1), uri, Color32::WHITE);
         }
+    }
+
+    // The nameplate behind the name (Discord's "behind my name").
+    if !bio.effects.plate.is_empty() {
+        let user = User { collectibles: Some(Box::new(Collectibles { nameplate: Some(Nameplate { asset: bio.effects.plate.clone(), palette: Some(bio.effects.palette.clone()), label: None, sku_id: None }) })), ..User::default() };
+        let top0 = card.top() + head_top + if middle { 0.0 } else { ((av - text_h) / 2.0).max(0.0) };
+        let strip = if middle {
+            Rect::from_center_size(pos2(card.center().x, top0 + name_h / 2.0), vec2(inner.min(260.0 * k), name_h + 8.0 * k))
+        } else {
+            Rect::from_min_max(pos2(face.right() + 8.0 * k, top0 - 3.0 * k), pos2(card.right() - pad, top0 + name_h + 3.0 * k))
+        };
+        crate::ui::paint_nameplate(ui, strip, 8.0 * k, &user, Plate::MemberList, false, false, None);
     }
 
     // The name in Discord's own name styles, the badges beside or under it.
@@ -731,7 +762,7 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
         let r = Rect::from_min_size(pos2(left, card.bottom() + 10.0 * k), vec2(w, SONG * k));
         act = song_ui(ui, r, s, k).or(act);
     }
-    (all, act)
+    (all, act, card)
 }
 
 /// The two colours a name is drawn in.
@@ -819,7 +850,7 @@ fn clock_face(ui: &Ui, r: Rect) {
 }
 
 /// Whether `url` is a song RustCord plays itself, rather than a page it is on.
-fn playable(url: &str) -> bool {
+pub(super) fn plays_here(url: &str) -> bool {
     SONGS.contains(&ending(url).as_str()) && (url.starts_with("https://") || url.starts_with(SCHEME))
 }
 
@@ -836,7 +867,7 @@ fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
         p.text(pic.center(), Align2::CENTER_CENTER, "\u{266a}", FontId::proportional(20.0 * k), Color32::WHITE);
     }
     let url = bio.music.trim();
-    let own = playable(url);
+    let own = plays_here(url);
     let button = Rect::from_center_size(pos2(pic.right() + 26.0 * k, r.center().y), Vec2::splat(28.0 * k));
     let mut act = None;
     if own || url.starts_with("http") {
@@ -889,8 +920,13 @@ impl RustCord {
         let s = Shown { frost, ..shown(&look.bio, me, &look.profile.custom, &self.store, &self.audio) };
         let before = ui.clip_rect();
         ui.set_clip_rect(before.intersect(rect));
-        let act = profile(ui, rect, &s, most);
+        let (act, card) = profile(ui, rect, &s, most);
+        let sku = look.bio.effects.effect;
         ui.set_clip_rect(before);
+        if sku != 0 && card != Rect::NOTHING {
+            self.bio_effect(Sku(sku));
+            self.paint_profile_effect(ui, card, Sku(sku), if frost { 2 } else { 1 }, if frost { 11 } else { 10 }, false);
+        }
         match act {
             Some(Act::Open(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
             Some(Act::Song) => self.glass_bio_song(),
@@ -970,13 +1006,16 @@ impl RustCord {
         let custom = self.glass.look.profile.custom.clone();
         let mut asks = Vec::new();
         let page = self.glass.bio.page;
+        if page == Page::Pictures && self.glass.bio.people.is_empty() {
+            self.glass.bio.people = people_avatars(&self.store);
+        }
         {
             let super::control::ControlCentre { look, bio: desk, .. } = &mut self.glass;
             let bio = &mut look.bio;
             match page {
                 Page::Me => me_page(ui, t, bio),
                 Page::Pictures => {
-                    note(ui, t, "Search here, paste any link (a page's too: the picture in it is found), or take a file of your own. GIFs and MP4 clips move.");
+                    note(ui, t, "Search here, pick a face from your Discord, paste any link (a page's too), or take a file. GIFs and MP4 clips move.");
                     picture_field(ui, t, desk, bio, Slot::Avatar, "Avatar", &mut asks);
                     place_of(ui, t, &mut bio.avatar_at, !bio.avatar.trim().is_empty(), "avatar");
                     picture_field(ui, t, desk, bio, Slot::Banner, "Banner", &mut asks);
@@ -991,6 +1030,7 @@ impl RustCord {
                 Page::Games => games_page(ui, t, desk, bio, &mut asks),
                 Page::Links => links_page(ui, t, desk, bio, &mut asks),
                 Page::Music => {
+                    music_search(ui, t, desk, bio, &mut asks);
                     field(ui, t, "Song", &mut bio.song, "Song title", 80);
                     field(ui, t, "Artist", &mut bio.artist, "Artist", 80);
                     picture_field(ui, t, desk, bio, Slot::Cover, "Cover", &mut asks);
@@ -1020,6 +1060,7 @@ impl RustCord {
             }
             Ask::Gifs(words) => self.backend.send(Command::FetchGifs(Some(words).filter(|w| !w.is_empty()))),
             Ask::Pictures(jobs) => self.studio_send(jobs),
+            Ask::Songs(q) => self.studio_send(vec![Job::Songs(q)]),
         }
     }
 
@@ -1037,64 +1078,35 @@ impl RustCord {
         }
     }
 
-    /// Discord's avatar decorations: the shop's, gone ones, and those people you
-    /// share servers with wear.
+    /// Makes sure the effect `sku`'s layers are on their way (as the profile
+    /// cards fetch theirs).
+    fn bio_effect(&mut self, sku: Sku) {
+        let key = format!("effect:{}", sku.0);
+        if self.api_results.contains_key(&key) {
+            return;
+        }
+        if let Some(product) = super::effects::bundled_product(sku) {
+            self.api_results.insert(key, Ok(product));
+        } else {
+            let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
+            self.api_get_once(&key, format!("/collectibles-products/{}?locale={}", sku.0, locale));
+        }
+    }
+
+    /// Discord's avatar decoration, profile effect and nameplate: the same
+    /// picker as "Profile and badges", worn on your bio card only.
     fn frame_page(&mut self, ui: &mut Ui, t: &Theme) {
         if !matches!(self.shop, Some(Ok(_))) && !std::mem::replace(&mut self.glass.asked_shop, true) {
             self.shop = None;
             self.backend.send(Command::FetchShop);
         }
-        let shop = self.shop.as_ref().and_then(|s| s.as_ref().ok());
-        let mut all = super::effects::every_decoration(shop);
-        let mut known: HashSet<String> = all.iter().map(|d| d.1.clone()).collect();
-        for u in self.store.users.values() {
-            if let Some(d) = &u.avatar_decoration_data {
-                if !d.asset.is_empty() && known.insert(d.asset.clone()) {
-                    all.push((String::new(), d.asset.clone()));
-                }
-            }
-        }
-        note(ui, t, &trf("{n} frames: all the shop has now, older ones that are gone, and any that people in your servers wear.", &[("n", &all.len())]));
+        note(ui, t, "Around your picture, over your card, behind your name \u{2014} Discord's cosmetics, worn here only. Only you see them.");
         ui.add_space(6.0);
-        let face = self.store.me.as_ref().map(|u| u.avatar_or_default(80));
-        let super::control::ControlCentre { look, bio: desk, .. } = &mut self.glass;
-        let bio = &mut look.bio;
-        ui.horizontal(|ui| {
-            ui.add(TextEdit::singleline(&mut desk.find).hint_text(tr("Search")).desired_width(240.0).char_limit(40).margin(vec2(10.0, 7.0)));
-            if Button::secondary("Take it off").size(Size::Sm).enabled(!bio.decoration.is_empty()).show(ui, t).clicked() {
-                bio.decoration.clear();
-            }
-        });
-        ui.add_space(8.0);
-        let q = desk.find.trim().to_lowercase();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for (name, asset) in all.iter().filter(|d| q.is_empty() || d.0.to_lowercase().contains(&q)) {
-                let (r, hit) = ui.allocate_exact_size(vec2(76.0, 76.0), Sense::click());
-                if !ui.is_rect_visible(r) {
-                    continue;
-                }
-                let on = bio.decoration == *asset;
-                ui.painter().rect_filled(r, 10.0, if on || hit.hovered() { t.bg_selected } else { t.bg_hover });
-                let round = Rect::from_center_size(r.center(), vec2(50.0, 50.0));
-                if !media(ui, round, Rounding::same(25.0), &bio.avatar, bio.avatar_at, false) {
-                    crate::ui::paint_avatar(ui, round, face.clone(), "?");
-                }
-                let with = User { avatar_decoration_data: Some(AvatarDecoration { asset: asset.clone(), sku_id: None }), ..User::default() };
-                if let Some(uri) = crate::ui::decoration_uri(&with, hit.hovered()) {
-                    quiet(ui, round.expand(5.0), uri, Color32::WHITE);
-                }
-                if on {
-                    ui.painter().rect_stroke(r, 10.0, Stroke::new(2.0_f32, t.accent));
-                }
-                hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
-                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                let hit = if name.is_empty() { hit } else { hit.on_hover_text(name) };
-                if hit.clicked() {
-                    bio.decoration = if on { String::new() } else { asset.clone() };
-                }
-            }
-        });
+        let me = self.store.me.clone();
+        let (changed, _) = super::effects::page(ui, t, &mut self.glass.look.bio.effects, &self.shop, me.as_ref());
+        if changed {
+            self.glass.changed = true;
+        }
     }
 }
 
@@ -1105,6 +1117,7 @@ enum Ask {
     File(Slot),
     Gifs(String),
     Pictures(Vec<Job>),
+    Songs(String),
 }
 
 fn hint(text: &str) -> RichText {
@@ -1227,11 +1240,18 @@ fn picture_field(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, slot: S
         let open = desk.gallery.as_ref().is_some_and(|g| g.slot == slot);
         if !song {
             for (moving, name) in [(false, "Find pictures"), (true, "Find GIFs")] {
-                let here = open && desk.gallery.as_ref().is_some_and(|g| g.moving == moving);
+                let here = open && desk.gallery.as_ref().is_some_and(|g| g.moving == moving && !g.people);
                 let b = if here { Button::primary(name) } else { Button::secondary(name) };
                 if b.size(Size::Sm).show(ui, t).clicked() {
                     let typed = desk.gallery.take().map(|g| g.typed).unwrap_or_default();
-                    desk.gallery = (!here).then(|| Gallery { slot, moving, typed, asked: None, edited: None, found: Vec::new(), waiting: 0, error: None });
+                    desk.gallery = (!here).then(|| Gallery { slot, moving, people: false, typed, asked: None, edited: None, found: Vec::new(), waiting: 0, error: None });
+                }
+            }
+            if slot == Slot::Avatar {
+                let here = open && desk.gallery.as_ref().is_some_and(|g| g.people);
+                let b = if here { Button::primary("From Discord") } else { Button::secondary("From Discord") };
+                if b.size(Size::Sm).show(ui, t).clicked() {
+                    desk.gallery = (!here).then(|| Gallery { slot, moving: false, people: true, typed: String::new(), asked: Some((false, String::new())), edited: None, found: desk.people.clone(), waiting: 0, error: None });
                 }
             }
         }
@@ -1277,6 +1297,88 @@ fn came_of(ctx: &egui::Context, desk: &Desk, url: &str) -> Option<(String, bool)
     }
 }
 
+/// Popular banner searches, for the banner gallery.
+const BANNER_WORDS: [&str; 10] = ["Anime", "Space", "Sunset", "City", "Nature", "Clouds", "Car", "Abstract", "Dark", "Waves"];
+
+/// Avatars of people RustCord knows (shared servers), newest ids first, deduped.
+fn people_avatars(store: &crate::store::Store) -> Vec<Found> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut users: Vec<_> = store.users.values().filter(|u| !u.bot && u.avatar.is_some()).collect();
+    users.sort_by_key(|u| std::cmp::Reverse(u.id.0));
+    for u in users {
+        let url = u.avatar_or_default(160);
+        if seen.insert(url.clone()) {
+            out.push(Found { thumb: u.avatar_or_default(80), full: url });
+        }
+        if out.len() >= 60 {
+            break;
+        }
+    }
+    out
+}
+
+/// A song search: type a name, pick the track; its cover, title, artist and a
+/// 30-second clip fill the music fields.
+fn music_search(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &mut Vec<Ask>) {
+    subheading(ui, t, "Find a song");
+    if ui.add(TextEdit::singleline(&mut desk.tune).hint_text(hint("Song or artist")).char_limit(80).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY)).changed() {
+        desk.tune_edited = Some(Instant::now());
+    }
+    if let Some(since) = desk.tune_edited {
+        if since.elapsed() < Duration::from_millis(400) {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        } else {
+            desk.tune_edited = None;
+        }
+    }
+    let q = desk.tune.trim().to_lowercase();
+    if !q.is_empty() && desk.tune_edited.is_none() && desk.tune_asked.as_deref() != Some(&q) {
+        desk.tune_asked = Some(q.clone());
+        (desk.songs, desk.tune_waiting) = (Vec::new(), true);
+        asks.push(Ask::Songs(q));
+    }
+    if desk.songs.is_empty() {
+        if desk.tune_waiting {
+            note(ui, t, "Searching\u{2026}");
+        }
+        return;
+    }
+    ui.add_space(6.0);
+    let mut picked = None;
+    egui::ScrollArea::vertical().id_salt("bio_songs").max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+        ui.set_width(ui.available_width() - 6.0);
+        for song in &desk.songs {
+            let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            ui.painter().rect_filled(r, 8.0, if hit.hovered() { t.bg_selected } else { t.bg_hover });
+            let art = Rect::from_min_size(r.min + Vec2::splat(6.0), Vec2::splat(40.0));
+            if !song.art.is_empty() {
+                egui::Image::new(song.art.clone()).rounding(6.0).paint_at(ui, art);
+            } else {
+                ui.painter().rect_filled(art, 6.0, Color32::from_rgb(40, 40, 48));
+            }
+            let x = art.right() + 10.0;
+            let title = line(ui, &song.title, bold_font(13.5), t.header_primary, r.right() - x - 10.0);
+            let artist = line(ui, &song.artist, FontId::proportional(11.5), t.text_muted, r.right() - x - 10.0);
+            ui.painter().galley(pos2(x, r.center().y - title.size().y), title, t.header_primary);
+            ui.painter().galley(pos2(x, r.center().y + 1.0), artist, t.text_muted);
+            if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                picked = Some(song.clone());
+            }
+        }
+    });
+    if let Some(song) = picked {
+        bio.song = song.title;
+        bio.artist = song.artist;
+        bio.cover = song.art;
+        bio.music = song.preview;
+    }
+    ui.add_space(4.0);
+}
+
 /// Words to begin a search with.
 const WORDS: [&str; 10] = ["Anime", "Dark", "Aesthetic", "Sad", "Cars", "Space", "City", "Nature", "Gaming", "Black and white"];
 
@@ -1286,14 +1388,17 @@ fn gallery(ui: &mut Ui, t: &Theme, g: &mut Gallery, asks: &mut Vec<Ask>) -> Opti
     ui.add_space(6.0);
     Frame::none().fill(t.bg_hover).rounding(12.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if ui.add(TextEdit::singleline(&mut g.typed).hint_text(hint("Search")).char_limit(60).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY)).changed() {
+        if g.people {
+            note(ui, t, "Faces of people on your Discord. Pick one for your avatar.");
+        } else if ui.add(TextEdit::singleline(&mut g.typed).hint_text(hint("Search")).char_limit(60).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY)).changed() {
             g.edited = Some(Instant::now());
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for w in WORDS {
-                if Button::secondary(w).size(Size::Sm).show(ui, t).clicked() {
+            let chips: &[&str] = if g.people { &[] } else if g.slot == Slot::Banner { &BANNER_WORDS } else { &WORDS };
+            for w in chips {
+                if Button::secondary(*w).size(Size::Sm).show(ui, t).clicked() {
                     g.typed = w.to_lowercase();
                     g.edited = None;
                 }
@@ -1309,7 +1414,7 @@ fn gallery(ui: &mut Ui, t: &Theme, g: &mut Gallery, asks: &mut Vec<Ask>) -> Opti
         }
         // (Pictures need a word; GIFs without one are what is popular now.)
         let words = Some(g.typed.trim().to_lowercase()).filter(|w| !w.is_empty()).unwrap_or_else(|| if g.moving { String::new() } else { "aesthetic".into() });
-        if g.edited.is_none() && g.asked != Some((g.moving, words.clone())) {
+        if !g.people && g.edited.is_none() && g.asked != Some((g.moving, words.clone())) {
             g.asked = Some((g.moving, words.clone()));
             (g.found, g.error) = (Vec::new(), None);
             if g.moving {
@@ -1664,9 +1769,9 @@ mod tests {
 
     #[test]
     fn only_a_song_itself_is_played_here() {
-        assert!(playable("https://x.org/a.mp3?b=1") && playable("look:bio-1.ogg"));
+        assert!(plays_here("https://x.org/a.mp3?b=1") && plays_here("look:bio-1.ogg"));
         for page in ["https://www.youtube.com/watch?v=a", "http://x.org/a.mp3", "a.mp3", ""] {
-            assert!(!playable(page), "{page}");
+            assert!(!plays_here(page), "{page}");
         }
     }
 }
