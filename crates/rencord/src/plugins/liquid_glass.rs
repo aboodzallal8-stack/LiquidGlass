@@ -709,6 +709,8 @@ pub struct Bio {
     pub accent2: Rgb,
     /// Discord's avatar decoration, profile effect and nameplate (only you see them).
     pub effects: Effects,
+    /// Wear this profile on your real Discord everywhere in RustCord, not only here.
+    pub mirror: bool,
     /// Discord's badges beside the name, by their ids.
     pub badges: BTreeSet<String>,
     /// Where you are, as you like to say it.
@@ -780,6 +782,7 @@ impl Default for Bio {
             accent: [255, 255, 255],
             accent2: [14, 14, 18],
             effects: Effects::default(),
+            mirror: false,
             badges: BTreeSet::new(),
             place: String::new(),
             discord: true,

@@ -532,8 +532,13 @@ impl RustCord {
             let look = &self.glass.shown();
             STATE.with_borrow_mut(|s| {
                 s.look = look.clone();
+                // Badges you wear only for yourself: the builder's when it is mirrored.
+                if look.bio.on && look.bio.mirror {
+                    s.look.profile.badges.extend(look.bio.badges.iter().cloned());
+                }
                 s.parts = Part::ALL.into_iter().map(|p| (p, look.own(p))).collect();
             });
+            self.apply_mirror(on);
             motion::set_speed(if on { look.speed / 100.0 } else { 1.0 });
             super::speaking_ring::glass(on.then(|| rgb(look.speaking)), look.speaks != Speaks::Nothing);
             load_own(ctx, look);

@@ -972,6 +972,11 @@ impl RustCord {
             desk.find.clear();
         }
         ui.add_space(6.0);
+        let desc = "Your picture, name, frame, effect, nameplate and badges go on your real profile everywhere in RustCord. Only you see them.";
+        if switch(ui, t, "Show this on my Discord profile", desc, &mut self.glass.look.bio.mirror) {
+            self.glass.touched();
+        }
+        ui.add_space(6.0);
     }
 
     /// The profile over the whole window, as a page of its own.

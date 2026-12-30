@@ -115,9 +115,25 @@ fn put(e: &mut Effects, kind: Kind, thing: Option<&Thing>) {
 impl RustCord {
     /// What was picked, on you wherever you are drawn.
     pub(super) fn wear_effects(&self) {
-        let e = &self.glass.look.profile.effects;
+        let bio = &self.glass.look.bio;
+        // The builder's cosmetics take over your real profile when you mirror it.
+        let e = if bio.on && bio.mirror { &bio.effects } else { &self.glass.look.profile.effects };
         let worn = if super::active() { Worn { decoration: e.decoration.clone(), plate: e.plate.clone(), palette: e.palette.clone(), effect: Sku(e.effect) } } else { Worn::default() };
         discord::looks::wear(self.store.me_id().unwrap_or_default(), &worn);
+    }
+
+    /// Your name and picture from the builder, on your real profile everywhere,
+    /// when it is mirrored. Re-applied only when something of it changes.
+    pub(super) fn apply_mirror(&self, on: bool) {
+        let bio = &self.glass.look.bio;
+        let x = (on && bio.on && bio.mirror).then(|| self.store.me_id()).flatten().map(|me| {
+            let name = Some(bio.display.trim().to_owned()).filter(|s| !s.is_empty());
+            let pic = Some(bio.avatar.trim().to_owned()).filter(|s| s.starts_with("https://") || s.starts_with(crate::ui::person_look::SCHEME));
+            (me.0, name, None, pic)
+        });
+        if crate::ui::person_look::set_self_override(x) {
+            crate::ui::person_look::apply(&self.prefs.looks);
+        }
     }
 }
 

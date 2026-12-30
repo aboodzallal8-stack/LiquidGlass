@@ -90,13 +90,28 @@ pub(super) fn forget_picture(name: &str) {
     }
 }
 
+/// Your own name/colour/picture from the Profile Builder, when it is mirrored
+/// onto your real profile (set by LiquidGlass).
+static SELF_OVERRIDE: std::sync::RwLock<Option<(u64, Option<String>, Option<u32>, Option<String>)>> = std::sync::RwLock::new(None);
+
+/// Sets (or clears) that override; true when it changed.
+pub fn set_self_override(x: Option<(u64, Option<String>, Option<u32>, Option<String>)>) -> bool {
+    let mut cur = SELF_OVERRIDE.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    (*cur != x).then(|| *cur = x).is_some()
+}
+
 /// The looks in the preferences, for everything that shows people.
 pub fn apply(looks: &BTreeMap<u64, PersonLook>) {
-    discord::looks::set(looks.iter().map(|(user, look)| {
+    let mut set: Vec<(Id, Option<String>, Option<u32>, Option<String>)> = looks.iter().map(|(user, look)| {
         // (A picture whose file is gone, say in settings brought from another computer: theirs.)
         let picture = (!look.picture.is_empty()).then(|| format!("{SCHEME}{}", look.picture)).filter(|uri| file_of(uri).is_some_and(|f| f.is_file()));
         (Id(*user), Some(look.name.clone()), look.color, picture)
-    }));
+    }).collect();
+    if let Some((u, name, color, picture)) = SELF_OVERRIDE.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
+        set.retain(|(id, ..)| id.0 != u);
+        set.push((Id(u), name, color, picture));
+    }
+    discord::looks::set(set);
 }
 
 /// The middle square of the picture at `path`, at most [`PICTURE_PX`] wide.
@@ -332,5 +347,18 @@ mod tests {
         // The middle, not a squeezed whole.
         assert!(pixels.pixels.iter().all(|p| *p == egui::Color32::RED));
         assert_eq!(image::load_from_memory(&png).unwrap().width(), PICTURE_PX);
+    }
+
+    #[test]
+    fn a_mirrored_profile_wins_over_the_saved_look_for_yourself() {
+        let mut looks = BTreeMap::new();
+        looks.insert(7, PersonLook { name: "saved".into(), color: Some(1), picture: String::new() });
+        set_self_override(Some((7, Some("Builder".into()), None, Some("https://x/y.png".into()))));
+        apply(&looks);
+        assert_eq!(discord::looks::name(Id(7)), Some("Builder"));
+        assert_eq!(discord::looks::picture(Id(7)), Some("https://x/y.png"));
+        set_self_override(None);
+        apply(&looks);
+        assert_eq!(discord::looks::name(Id(7)), Some("saved"));
     }
 }
