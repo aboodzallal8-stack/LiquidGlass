@@ -26,6 +26,20 @@ fn catalog() -> &'static Vec<Value> {
     ALL.get_or_init(|| serde_json::from_str(include_str!("../../../assets/glass/effects.json")).unwrap_or_default())
 }
 
+/// Avatar decorations Discord has had, gone ones too: (name, file). Kept by hand
+/// by others (see THIRD_PARTY_NOTICES.md); the pictures come from Discord.
+pub(super) fn decorations() -> &'static Vec<(String, String)> {
+    static ALL: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    ALL.get_or_init(|| serde_json::from_str(include_str!("../../../assets/glass/decorations.json")).unwrap_or_default())
+}
+
+/// The shop's decorations (name, file), then all others known.
+pub(super) fn every_decoration(shop: Option<&Shop>) -> Vec<(String, String)> {
+    let shop = shop.map(|s| things(s, Kind::Decoration).iter().map(|t| (t.name.to_owned(), t.asset.to_owned())).collect::<Vec<_>>());
+    let mut seen = HashSet::new();
+    shop.into_iter().flatten().chain(decorations().iter().cloned()).filter(|d| seen.insert(d.1.clone())).collect()
+}
+
 /// The bundled effect `sku` as a product the effect player can read.
 pub(crate) fn bundled_product(sku: Sku) -> Option<Value> {
     let want = sku.0.to_string();
@@ -73,6 +87,11 @@ fn things(shop: &Shop, kind: Kind) -> Vec<Thing<'_>> {
         }
     }
     shop.categories.iter().flat_map(|c| &c.products).for_each(|p| add(p, kind, &mut seen, &mut out));
+    if kind == Kind::Decoration {
+        let known: HashSet<&str> = out.iter().map(|t| t.asset).collect();
+        let gone: Vec<Thing> = decorations().iter().filter(|d| !known.contains(d.1.as_str())).map(|(name, asset)| Thing { sku: Sku(0), name, asset, palette: "", picture: None }).collect();
+        out.extend(gone);
+    }
     out
 }
 
@@ -106,7 +125,7 @@ impl RustCord {
 pub(super) fn page(ui: &mut Ui, t: &Theme, e: &mut Effects, shop: &Option<Result<Shop, String>>, me: Option<&User>) -> (bool, bool) {
     let before = e.clone();
     super::control::subheading(ui, t, "Discord's effects on me");
-    note(ui, t, "Try on anything from Discord's shop. Only you see it, on this computer: others see you as before. Every profile effect is here, past and present; frames and nameplates are what the shop has now.");
+    note(ui, t, "Try on anything from Discord's shop. Only you see it, on this computer: others see you as before. Every profile effect is here, past and present; frames are what the shop has now and older ones, nameplates what it has now.");
     ui.add_space(6.0);
     let qid = egui::Id::new("glass_effects_query");
     let mut query: String = ui.data(|d| d.get_temp(qid).unwrap_or_default());
@@ -222,7 +241,12 @@ mod tests {
                 "variants": [{ "name": "Blue", "items": [{ "type": 2, "sku_id": "7", "asset": "nameplates/a/", "palette": "sky" }] }] }] },
         ] })).unwrap();
         let of = |k| things(&shop, k).iter().map(|t| t.sku.0).collect::<Vec<_>>();
-        assert_eq!((of(Kind::Decoration), of(Kind::Plate)), (vec![5], vec![7]));
+        assert_eq!(of(Kind::Plate), vec![7]);
+        // The shop's decorations first, then those that are gone from it, each once.
+        let frames: Vec<_> = things(&shop, Kind::Decoration).iter().map(|t| t.asset.to_owned()).collect();
+        assert!(frames[0] == "a_fox" && frames.len() == decorations().len() + 1 && frames.len() > 120);
+        assert_eq!(frames.iter().collect::<HashSet<_>>().len(), frames.len());
+        assert_eq!(every_decoration(Some(&shop)).len(), frames.len());
         // Effects are the whole bundled catalogue, with the shop's own added.
         let effects = of(Kind::Effect);
         assert!(effects.len() > 60 && effects.contains(&6) && !bundled_product(Sku(6)).is_some());

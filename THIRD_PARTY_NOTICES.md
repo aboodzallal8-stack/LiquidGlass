@@ -263,6 +263,17 @@ so effects no longer in the shop can still be worn on your own card, is built fr
 which keeps the effects Discord has removed from the shop. Discord does not publish a
 complete list, so these are kept by hand. The artwork is Discord's and is loaded from Discord.
 
+## Discord avatar decorations list
+
+The list of older avatar decorations (`apps/rustcord/assets/glass/decorations.json`: names and file
+names only) is built from the [Discord Collectibles Archive](https://github.com/Infinitay/discord-collectibles-archive).
+The artwork is Discord's and is loaded from Discord.
+
+## Simple Icons
+
+The signs of the services in LiquidGlass's Profile Builder (`apps/rustcord/assets/glass/socials.json`) are from
+[Simple Icons](https://github.com/simple-icons/simple-icons) 13 (CC0 1.0). The marks belong to their owners.
+
 ## CLIP (LiquidGlass's look at pictures)
 
 LiquidGlass's Profile Studio knows what is in a picture with OpenAI's

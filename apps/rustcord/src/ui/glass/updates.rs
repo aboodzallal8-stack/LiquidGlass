@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "2.9.0";
-pub const BUILD: u32 = 20_261_232;
+pub const VERSION: &str = "3.0.0";
+pub const BUILD: u32 = 20_261_233;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
 const KEY: [u8; 32] = [
@@ -38,7 +38,19 @@ const SYSTEM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64"
 const MOST_FILE: usize = 300 << 20;
 const MOST_PROGRAM: u64 = 600 << 20;
 
-const NOTES: [(&str, &[&str]); 18] = [
+const NOTES: [(&str, &[&str]); 19] = [
+    (
+        "3.0.0",
+        &[
+            "The Profile Builder is laid out like the profile sites: a wide card of real frosted glass, badges beside the name, small boxes for your Discord, the time, games and links, white shining icons, and a player underneath",
+            "GIFs and MP4 clips really move on the profile now, as picture, banner or background. Until now they stood still",
+            "A link to a page (Tenor, Pinterest and others) works: the picture in it is found and kept, and a link that doesn't work says why",
+            "Pictures and GIFs are searched for and picked inside RustCord, or taken from your computer, and you set which part of them shows",
+            "All 78 of Discord's badges, old avatar decorations beside the shop's, 30 places to be found on, 12 fonts and 8 effects for the name",
+            "The song plays in RustCord when it is a sound file, and the bar shows where it really is",
+            "The profile can fill the window",
+        ],
+    ),
     (
         "2.9.0",
         &[

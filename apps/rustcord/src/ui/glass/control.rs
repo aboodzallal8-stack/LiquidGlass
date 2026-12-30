@@ -153,6 +153,7 @@ pub struct ControlCentre {
     /// What is typed in the search.
     search: String,
     pub(super) studio: super::studio::Studio,
+    pub(super) bio: super::bio::Desk,
     /// Discord's shop was asked for, for its effects.
     pub(super) asked_shop: bool,
     pub(super) updates: super::updates::Updates,
@@ -216,11 +217,11 @@ const SIZE: egui::Vec2 = vec2(960.0, 700.0);
 const NAV: f32 = 196.0;
 const PREVIEW: f32 = 148.0;
 
-fn percent(v: f32) -> String {
+pub(super) fn percent(v: f32) -> String {
     format!("{v:.0}%")
 }
 
-fn pixels(v: f32) -> String {
+pub(super) fn pixels(v: f32) -> String {
     format!("{v:.0} px")
 }
 
@@ -240,10 +241,10 @@ fn amount(ui: &mut Ui, t: &Theme, label: &str, value: &mut f32, most: f32, text:
 }
 
 /// An amount's name, value, largest value and how it reads.
-type Amount<'a> = (&'a str, &'a mut f32, f32, fn(f32) -> String);
+pub(super) type Amount<'a> = (&'a str, &'a mut f32, f32, fn(f32) -> String);
 
 /// Two columns of amounts.
-fn amounts(ui: &mut Ui, t: &Theme, rows: &mut [Amount]) -> bool {
+pub(super) fn amounts(ui: &mut Ui, t: &Theme, rows: &mut [Amount]) -> bool {
     let mut changed = false;
     ui.columns(2, |columns| {
         for (i, (label, value, most, text)) in rows.iter_mut().enumerate() {
@@ -262,7 +263,7 @@ pub(super) fn switch(ui: &mut Ui, t: &Theme, title: &str, desc: &str, on: &mut b
 }
 
 /// One of several in a row. The one picked, if another.
-fn choice<T: PartialEq + Copy>(ui: &mut Ui, t: &Theme, options: &[(T, &str)], now: T) -> Option<T> {
+pub(super) fn choice<T: PartialEq + Copy>(ui: &mut Ui, t: &Theme, options: &[(T, &str)], now: T) -> Option<T> {
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -606,14 +607,16 @@ fn card_preview(ui: &mut Ui, t: &Theme, look: &ProfileLook, me: Option<&discord:
 }
 
 /// One of your own badges, as a chip: its colour, with its emoji or picture.
-fn paint_custom_badge(ui: &Ui, rect: Rect, b: &model::CustomBadge) {
+pub(super) fn paint_custom_badge(ui: &Ui, rect: Rect, b: &model::CustomBadge) {
     let c = b.color;
     ui.painter().rect_filled(rect, 6.0, Color32::from_rgb(c[0], c[1], c[2]));
     let icon = b.icon.trim();
     if icon.starts_with("http") {
         crate::ui::paint_contained(ui, rect.shrink(3.0), egui::Image::new(icon.to_owned()));
+    } else if let Some(uri) = crate::ui::emoji_image(None, Some(icon), false).filter(|_| !icon.is_empty()) {
+        crate::ui::paint_contained(ui, rect.shrink(3.0), egui::Image::new(uri));
     } else if !icon.is_empty() {
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(15.0), Color32::WHITE);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(rect.width() * 0.6), Color32::WHITE);
     }
 }
 
@@ -640,7 +643,7 @@ fn custom_badges_ui(ui: &mut Ui, t: &Theme, look: &mut ProfileLook) {
                 let (chip, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                 paint_custom_badge(ui, chip, b);
                 ui.add(TextEdit::singleline(&mut b.name).hint_text(tr("Name")).char_limit(40).desired_width(150.0));
-                if i > 0 && icon_button(ui, t, icon::CHEVRON, Size::Sm, "Move up").clicked() {
+                if i > 0 && super::bio::up_button(ui, t) {
                     up = Some(i);
                 }
                 if i + 1 < count && icon_button(ui, t, icon::CHEVRON_DOWN, Size::Sm, "Move down").clicked() {
@@ -825,6 +828,12 @@ fn mentions_page(ui: &mut Ui, t: &Theme, m: &mut Mentions) -> bool {
 }
 
 impl ControlCentre {
+    /// The look changed outside its window: it is worn and kept all the same.
+    /// (`changed` alone is taken by the next frame before the window sees it.)
+    pub(super) fn touched(&mut self) {
+        (self.changed, self.unsaved) = (true, true);
+    }
+
     /// The look as it is worn: with colours that change by themselves, as they
     /// are now.
     pub(super) fn shown(&self) -> Look {
@@ -922,6 +931,9 @@ impl RustCord {
             self.glass.pictures.clear();
             return;
         }
+        if self.glass.bio.full {
+            return self.glass_bio_full(ctx);
+        }
         if self.glass_saves(ctx) {
             return;
         }
@@ -999,7 +1011,8 @@ impl RustCord {
                     Tab::Profile => card_preview(&mut ui, &t, &self.glass.look.profile, self.store.me.as_ref(), self.my_palette()),
                     Tab::Mentions => mention_preview(&mut ui, &t, &self.glass.look.mentions),
                     // (These need the room, and set nothing of the look.)
-                    Tab::Studio | Tab::Bio | Tab::Sound | Tab::Updates => {}
+                    Tab::Bio => self.glass_bio_stage(&mut ui, &t),
+                    Tab::Studio | Tab::Sound | Tab::Updates => {}
                     _ => preview(&mut ui, &t, &self.glass.look),
                 }
             } else {
@@ -1015,13 +1028,13 @@ impl RustCord {
                     self.restart(ctx);
                 }
             }
-            if !matches!(self.glass.tab, Tab::Studio | Tab::Bio | Tab::Sound | Tab::Updates) {
+            if !matches!(self.glass.tab, Tab::Studio | Tab::Sound | Tab::Updates) && (self.glass.tab != Tab::Bio || self.glass.bio.at_order()) {
                 ui.add_space(8.0);
                 self.glass_page_reset(&mut ui, &t);
                 ui.add_space(4.0);
             }
             let height = ui.available_height();
-            crate::ui::scroll::vertical().id_salt(("glass_page", self.glass.tab as u8)).max_height(height).auto_shrink([false, false]).show(&mut ui, |ui| {
+            crate::ui::scroll::vertical().id_salt(("glass_page", self.glass.tab as u8, if self.glass.tab == Tab::Bio { self.glass.bio.page_number() } else { 0 })).max_height(height).auto_shrink([false, false]).show(&mut ui, |ui| {
                 Frame::none().inner_margin(Margin { left: 0.0, right: 12.0, top: 0.0, bottom: 16.0 }).show(ui, |ui| self.glass_page(ui, &t));
             });
         });

@@ -303,13 +303,13 @@ fn from_anilist(v: &Value) -> Vec<Set> {
     seen
 }
 
-fn openverse(words: &str, wide: bool) -> Option<String> {
+pub(super) fn openverse(words: &str, wide: bool) -> Option<String> {
     let shape = if wide { "wide" } else { "square" };
     reqwest::Url::parse_with_params("https://api.openverse.org/v1/images/", [("q", words), ("page_size", "20"), ("aspect_ratio", shape), ("size", "large"), ("mature", "false")]).ok().map(Into::into)
 }
 
 /// The pictures in Openverse's answer, the sharpest first.
-fn from_openverse(v: &Value) -> Vec<Pic> {
+pub(super) fn from_openverse(v: &Value) -> Vec<Pic> {
     let mut pics: Vec<(u64, Pic)> = v["results"]
         .as_array()
         .into_iter()
@@ -335,7 +335,7 @@ const WALL_COLOURS: [u32; 29] = [
 
 /// A search of Wallhaven's, only of what is fit for everybody and without
 /// photographs of people. `wide`: for banners, else for avatars.
-fn wallhaven(words: &str, wide: bool, colour: Option<Rgb>, page: u8) -> Option<String> {
+pub(super) fn wallhaven(words: &str, wide: bool, colour: Option<Rgb>, page: u8) -> Option<String> {
     let one = |c: [u8; 3]| crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1);
     let near = colour.map(one).and_then(|c| {
         let apart = |k: &u32| crate::palette::apart(c, one([(k >> 16) as u8, (k >> 8) as u8, *k as u8]));
@@ -355,7 +355,7 @@ const UNSAFE_TAGS: [&str; 6] = ["loli", "shota", "lolicon", "shotacon", "toddler
 
 /// Safebooru (anime art, safe-rated only), the best-scored first — so a search
 /// brings the pictures people liked most. Tags are joined with a space (AND).
-fn safebooru(tags: &str, page: u8) -> Option<String> {
+pub(super) fn safebooru(tags: &str, page: u8) -> Option<String> {
     let tags = tags.trim();
     if tags.is_empty() {
         return None;
@@ -368,7 +368,7 @@ fn safebooru(tags: &str, page: u8) -> Option<String> {
 }
 
 /// The pictures in Safebooru's answer: safe-rated, never underage-sexual.
-fn from_safebooru(v: &Value) -> Vec<Pic> {
+pub(super) fn from_safebooru(v: &Value) -> Vec<Pic> {
     v.as_array().into_iter().flatten()
         .filter(|p| p["rating"].as_str().unwrap_or("safe") == "safe")
         .filter(|p| {
@@ -387,7 +387,7 @@ fn from_safebooru(v: &Value) -> Vec<Pic> {
         .collect()
 }
 
-fn from_wallhaven(v: &Value) -> Vec<Pic> {
+pub(super) fn from_wallhaven(v: &Value) -> Vec<Pic> {
     let pics = v["data"].as_array().into_iter().flatten().filter(|p| p["purity"] == "sfw" && p["file_size"].as_u64().unwrap_or(0) < 15 << 20);
     pics.filter_map(|p| Some(Pic { thumb: https(&p["thumbs"]["original"])?, full: https(&p["path"])?, page: text(&p["url"]), credit: "Wallhaven".into() })).collect()
 }
@@ -991,6 +991,17 @@ impl RustCord {
     }
 
     pub(crate) fn studio_answer(&mut self, ctx: &egui::Context, answer: Answer) {
+        let answer = match answer {
+            // (Asked for by the Profile Builder.)
+            Answer::Asked { tag, result } if tag.starts_with(super::bio::TAG) => return self.glass.bio.pictures(&tag, result),
+            Answer::Real { url, result } => {
+                if self.glass.bio.looked(&url, result, &mut self.glass.look.bio) {
+                    self.glass.touched();
+                }
+                return ctx.request_repaint();
+            }
+            other => other,
+        };
         let studio = &mut self.glass.studio;
         let mut jobs = Vec::new();
         match answer {
@@ -1055,6 +1066,7 @@ impl RustCord {
                 self.studio_use();
             }
             Answer::Update(news) => self.update_news(news),
+            Answer::Real { .. } => {}
         }
         self.studio_send(jobs);
         ctx.request_repaint();

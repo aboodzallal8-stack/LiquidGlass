@@ -665,6 +665,26 @@ impl Section {
     ];
 }
 
+/// How the bio's card is laid out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BioLayout {
+    /// The picture on the left, the name beside it.
+    #[default]
+    Side,
+    /// The picture over the card's edge, all in the middle.
+    Middle,
+}
+
+/// What moves over the bio's background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BioEffect {
+    #[default]
+    None,
+    Snow,
+    Rain,
+    Stars,
+}
+
 /// Your own bio page, in the style of a one-link profile: edited here, saved on
 /// this device, and exported as a standalone web page you host and share.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -683,10 +703,35 @@ pub struct Bio {
     pub song: String,
     pub artist: String,
     pub cover: String,
-    /// Where the song plays (opened in the browser).
+    /// The song itself (a sound file, here or on the web), or a page it is on.
     pub music: String,
     pub accent: Rgb,
     pub accent2: Rgb,
+    /// Discord's avatar decoration around the picture (its file's name).
+    pub decoration: String,
+    /// Discord's badges beside the name, by their ids.
+    pub badges: BTreeSet<String>,
+    /// Where you are, as you like to say it.
+    pub place: String,
+    /// What the card shows of itself: your Discord, and your time.
+    pub discord: bool,
+    pub clock: bool,
+    pub layout: BioLayout,
+    pub effect: BioEffect,
+    /// The name's font and effect, by Discord's numbers for them.
+    pub font: u32,
+    pub name_effect: u32,
+    /// The line under the name is typed out, again and again.
+    pub typing: bool,
+    /// How solid the card is, how round, and how strong its edge (percent, px, percent).
+    pub solid: f32,
+    pub round: f32,
+    pub edge: f32,
+    /// Which part of a picture shows: from 0 to 100 across and down, and how
+    /// near (100: all that fits).
+    pub avatar_at: [f32; 3],
+    pub banner_at: [f32; 3],
+    pub background_at: [f32; 3],
     pub socials: Vec<Social>,
     pub games: Vec<Game>,
     pub works: Vec<Work>,
@@ -696,6 +741,22 @@ pub struct Bio {
 
 impl Bio {
     pub const MOST: usize = 24;
+    pub const MIDDLE: [f32; 3] = [50.0, 50.0, 100.0];
+    pub const ROUND: f32 = 40.0;
+    pub const NEAR: f32 = 400.0;
+    /// With every amount within its limits (a look can be edited by hand).
+    fn checked(mut self) -> Self {
+        let within = |v: &mut f32, least: f32, most: f32, or: f32| *v = if v.is_finite() { v.clamp(least, most) } else { or };
+        within(&mut self.solid, 0.0, 100.0, 45.0);
+        within(&mut self.round, 0.0, Self::ROUND, 18.0);
+        within(&mut self.edge, 0.0, 100.0, 60.0);
+        for at in [&mut self.avatar_at, &mut self.banner_at, &mut self.background_at] {
+            within(&mut at[0], 0.0, 100.0, 50.0);
+            within(&mut at[1], 0.0, 100.0, 50.0);
+            within(&mut at[2], 100.0, Self::NEAR, 100.0);
+        }
+        self
+    }
     pub fn shows(&self, s: Section) -> bool {
         self.sections.contains(&s)
     }
@@ -716,8 +777,24 @@ impl Default for Bio {
             artist: String::new(),
             cover: String::new(),
             music: String::new(),
-            accent: [139, 92, 246],
-            accent2: [17, 12, 32],
+            accent: [255, 255, 255],
+            accent2: [14, 14, 18],
+            decoration: String::new(),
+            badges: BTreeSet::new(),
+            place: String::new(),
+            discord: true,
+            clock: true,
+            layout: BioLayout::Side,
+            effect: BioEffect::None,
+            font: 11,
+            name_effect: 6,
+            typing: true,
+            solid: 45.0,
+            round: 18.0,
+            edge: 60.0,
+            avatar_at: Self::MIDDLE,
+            banner_at: Self::MIDDLE,
+            background_at: Self::MIDDLE,
             socials: Vec::new(),
             games: Vec::new(),
             works: Vec::new(),
@@ -1121,7 +1198,8 @@ impl Look {
         within(&mut p.ring, ProfileLook::RING, usual.ring);
         p.badges.retain(|b| b.len() <= 48);
         // (They become part of an address.)
-        for (text, slash) in [(&mut p.effects.decoration, false), (&mut p.effects.plate, true), (&mut p.effects.palette, false)] {
+        self.bio = std::mem::take(&mut self.bio).checked();
+        for (text, slash) in [(&mut self.bio.decoration, false), (&mut p.effects.decoration, false), (&mut p.effects.plate, true), (&mut p.effects.palette, false)] {
             if text.len() > 160 || !text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-') || slash && c == '/') {
                 text.clear();
             }

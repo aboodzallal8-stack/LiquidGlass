@@ -1,371 +1,1614 @@
-//! Your bio page: a one-link personal profile in the style of halo.rip. It is
-//! edited in the control centre, kept on this device, and exported as one
-//! standalone HTML file (styles and script inside it) that you host and share.
-//! Nothing here is public until you put the file somewhere yourself.
+//! The Profile Builder: a profile page of your own in the style of one-link
+//! profile sites, made and shown here in RustCord. It is kept on this device;
+//! nobody else sees it.
 
-use super::model::{self, Bio, CustomBadge, Section};
-
-/// HTML-escape text that goes between tags.
-fn esc(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| match c {
-            '&' => "&amp;".chars().collect::<Vec<_>>(),
-            '<' => "&lt;".chars().collect(),
-            '>' => "&gt;".chars().collect(),
-            '"' => "&quot;".chars().collect(),
-            '\'' => "&#39;".chars().collect(),
-            c => vec![c],
-        })
-        .collect()
-}
-
-/// A link kept only if it is a real web address, escaped for an attribute.
-fn link(url: &str) -> Option<String> {
-    let url = url.trim();
-    (url.starts_with("https://") || url.starts_with("http://")).then(|| esc(url))
-}
-
-/// A picture link, escaped for a CSS `url(...)` or an attribute.
-fn pic(url: &str) -> Option<String> {
-    let url = url.trim();
-    (url.starts_with("https://") || url.starts_with("http://")).then(|| esc(url))
-}
-
-fn hex(c: model::Rgb) -> String {
-    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
-}
-
-/// The brand icon for a social, or a generic globe. Simple one-path SVGs.
-fn social_icon(kind: &str) -> &'static str {
-    match kind.trim().to_ascii_lowercase().as_str() {
-        "youtube" => "<svg viewBox='0 0 24 24'><path d='M23 7.5a3 3 0 0 0-2.1-2.1C19 5 12 5 12 5s-7 0-8.9.4A3 3 0 0 0 1 7.5 31 31 0 0 0 .6 12 31 31 0 0 0 1 16.5a3 3 0 0 0 2.1 2.1C5 19 12 19 12 19s7 0 8.9-.4a3 3 0 0 0 2.1-2.1 31 31 0 0 0 .4-4.5 31 31 0 0 0-.4-4.5zM9.8 15.3V8.7l5.7 3.3z'/></svg>",
-        "github" => "<svg viewBox='0 0 24 24'><path d='M12 1a11 11 0 0 0-3.5 21.4c.6.1.8-.2.8-.5v-2c-3 .6-3.7-1.3-3.7-1.3-.5-1.3-1.2-1.6-1.2-1.6-1-.7.1-.7.1-.7 1.1.1 1.7 1.2 1.7 1.2 1 1.7 2.6 1.2 3.2.9.1-.7.4-1.2.7-1.5-2.4-.3-5-1.2-5-5.4 0-1.2.4-2.2 1.1-3-.1-.3-.5-1.4.1-2.9 0 0 .9-.3 3 1.1a10 10 0 0 1 5.5 0c2.1-1.4 3-1.1 3-1.1.6 1.5.2 2.6.1 2.9.7.8 1.1 1.8 1.1 3 0 4.2-2.6 5.1-5 5.4.4.3.8 1 .8 2.1v3c0 .3.2.6.8.5A11 11 0 0 0 12 1z'/></svg>",
-        "tiktok" => "<svg viewBox='0 0 24 24'><path d='M16.5 3c.3 2.1 1.5 3.4 3.5 3.6v2.4c-1.2.1-2.3-.3-3.5-1v6.3a5.6 5.6 0 1 1-5.6-5.6c.3 0 .6 0 .9.1v2.5a3.1 3.1 0 1 0 2.2 3V3z'/></svg>",
-        "twitch" => "<svg viewBox='0 0 24 24'><path d='M4 2 3 6v13h4v3h3l3-3h4l5-5V2zm16 9-3 3h-4l-3 3v-3H6V4h14zM15 7h-2v4h2zm-5 0H8v4h2z'/></svg>",
-        "instagram" => "<svg viewBox='0 0 24 24'><path d='M12 2c2.7 0 3 0 4.1.1 2.7.1 4 1.4 4.1 4.1 0 1.1.1 1.4.1 4.1s0 3-.1 4.1c-.1 2.7-1.4 4-4.1 4.1-1.1 0-1.4.1-4.1.1s-3 0-4.1-.1c-2.7-.1-4-1.4-4.1-4.1C3.7 15 3.7 14.7 3.7 12s0-3 .1-4.1C3.9 5.2 5.2 3.9 7.9 3.8 9 3.7 9.3 3.7 12 3.7zm0 3.2a5.1 5.1 0 1 0 0 10.2 5.1 5.1 0 0 0 0-10.2zm0 8.4a3.3 3.3 0 1 1 0-6.6 3.3 3.3 0 0 1 0 6.6zm5.3-9.6a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4z'/></svg>",
-        "x" | "twitter" => "<svg viewBox='0 0 24 24'><path d='M18 2h3l-7 8 8 12h-6l-5-7-5 7H3l7-9L2 2h6l4 6zm-1 18h2L7 4H5z'/></svg>",
-        "discord" => "<svg viewBox='0 0 24 24'><path d='M20 4.5A17 17 0 0 0 15.8 3l-.2.4a13 13 0 0 1 3.7 1.9 16 16 0 0 0-14.6 0A13 13 0 0 1 8.4 3.4L8.2 3A17 17 0 0 0 4 4.5 18 18 0 0 0 1 17a17 17 0 0 0 5.2 2.6l.6-1a11 11 0 0 1-1.8-.9l.4-.3a12 12 0 0 0 10.4 0l.4.3a11 11 0 0 1-1.8.9l.6 1A17 17 0 0 0 23 17 18 18 0 0 0 20 4.5zM8.5 14.3c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1zm7 0c-1 0-1.9-1-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1z'/></svg>",
-        "spotify" => "<svg viewBox='0 0 24 24'><path d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.6 14.4a.6.6 0 0 1-.9.2c-2.4-1.5-5.4-1.8-9-1a.6.6 0 1 1-.3-1.2c3.9-.9 7.3-.5 10 1.1.3.2.4.6.2.9zm1.2-2.7a.8.8 0 0 1-1 .3c-2.7-1.7-6.9-2.2-10.1-1.2a.8.8 0 1 1-.5-1.5c3.7-1.1 8.3-.6 11.4 1.4.3.2.5.7.2 1zm.1-2.8C14.6 8.9 9.4 8.7 6.3 9.6a.9.9 0 1 1-.6-1.8c3.6-1 9.3-.8 13 1.4a.9.9 0 1 1-1 1.6z'/></svg>",
-        _ => "<svg viewBox='0 0 24 24'><path d='M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 6h-2.9a15 15 0 0 0-1.3-3.2A8 8 0 0 1 18.9 8zM12 4c.8 1.1 1.4 2.5 1.8 4h-3.6c.4-1.5 1-2.9 1.8-4zM4.3 14a8 8 0 0 1 0-4h3.3a17 17 0 0 0 0 4zm.8 2h2.9c.3 1.2.8 2.3 1.3 3.2A8 8 0 0 1 5.1 16zm2.9-8H5.1a8 8 0 0 1 4.2-3.2A15 15 0 0 0 8 8zM12 20c-.8-1.1-1.4-2.5-1.8-4h3.6c-.4 1.5-1 2.9-1.8 4zm2.2-6H9.8a15 15 0 0 1 0-4h4.4a15 15 0 0 1 0 4zm.5 5.2c.5-.9 1-2 1.3-3.2h2.9a8 8 0 0 1-4.2 3.2zM16.4 14a17 17 0 0 0 0-4h3.3a8 8 0 0 1 0 4z'/></svg>",
-    }
-}
-
-fn section(bio: &Bio, badges: &[CustomBadge], s: Section) -> String {
-    match s {
-        Section::About if !bio.about.trim().is_empty() => {
-            format!("<section class='about reveal'><p>{}</p></section>", esc(bio.about.trim()))
-        }
-        Section::Socials if !bio.socials.is_empty() => {
-            let items: String = bio.socials.iter().filter(|s| !s.url.trim().is_empty()).map(|s| {
-                let href = link(&s.url).map_or(String::new(), |u| format!(" href='{u}' target='_blank' rel='noopener'"));
-                let label = if s.label.trim().is_empty() { s.kind.clone() } else { s.label.clone() };
-                format!("<a class='social' title='{}'{href}>{}</a>", esc(&label), social_icon(&s.kind))
-            }).collect();
-            if items.is_empty() { String::new() } else { format!("<section class='socials reveal'>{items}</section>") }
-        }
-        Section::Links if !bio.links.is_empty() => {
-            let items: String = bio.links.iter().filter(|l| !l.title.trim().is_empty() || !l.url.trim().is_empty()).map(|l| {
-                let href = link(&l.url).map_or(String::new(), |u| format!(" href='{u}' target='_blank' rel='noopener'"));
-                let icon = if l.icon.trim().starts_with("http") {
-                    pic(&l.icon).map_or(String::new(), |u| format!("<img src='{u}' alt=''>"))
-                } else if !l.icon.trim().is_empty() {
-                    format!("<span class='emoji'>{}</span>", esc(l.icon.trim()))
-                } else {
-                    String::new()
-                };
-                let about = if l.about.trim().is_empty() { String::new() } else { format!("<small>{}</small>", esc(l.about.trim())) };
-                format!("<a class='link-card'{href}>{icon}<span><b>{}</b>{about}</span></a>", esc(l.title.trim()))
-            }).collect();
-            format!("<section class='links reveal'>{items}</section>")
-        }
-        Section::Games if !bio.games.is_empty() => {
-            let items: String = bio.games.iter().filter(|g| !g.name.trim().is_empty()).map(|g| {
-                let href = link(&g.url).map_or(String::new(), |u| format!(" href='{u}' target='_blank' rel='noopener'"));
-                let img = pic(&g.image).map_or_else(|| "<div class='ph'></div>".into(), |u| format!("<div class='thumb' style=\"background-image:url('{u}')\"></div>"));
-                let user = if g.username.trim().is_empty() { String::new() } else { format!("<small>{}</small>", esc(g.username.trim())) };
-                let about = if g.about.trim().is_empty() { String::new() } else { format!("<p>{}</p>", esc(g.about.trim())) };
-                format!("<a class='card game'{href}>{img}<div><b>{}</b>{user}{about}</div></a>", esc(g.name.trim()))
-            }).collect();
-            format!("<h3 class='reveal'>Games</h3><section class='grid reveal'>{items}</section>")
-        }
-        Section::Portfolio if !bio.works.is_empty() => {
-            let items: String = bio.works.iter().filter(|w| !w.title.trim().is_empty()).map(|w| {
-                let href = link(&w.url).map_or(String::new(), |u| format!(" href='{u}' target='_blank' rel='noopener'"));
-                let img = pic(&w.image).map_or_else(|| "<div class='ph'></div>".into(), |u| format!("<div class='thumb' style=\"background-image:url('{u}')\"></div>"));
-                let about = if w.about.trim().is_empty() { String::new() } else { format!("<p>{}</p>", esc(w.about.trim())) };
-                format!("<a class='card work'{href}>{img}<div><b>{}</b>{about}</div></a>", esc(w.title.trim()))
-            }).collect();
-            format!("<h3 class='reveal'>Portfolio</h3><section class='grid reveal'>{items}</section>")
-        }
-        Section::Badges => {
-            let on: Vec<&CustomBadge> = badges.iter().filter(|b| b.on && (!b.name.trim().is_empty() || !b.icon.trim().is_empty())).collect();
-            if on.is_empty() {
-                return String::new();
-            }
-            let chips: String = on.iter().map(|b| {
-                let bg = hex(b.color);
-                let icon = if b.icon.trim().starts_with("http") {
-                    pic(&b.icon).map_or(String::new(), |u| format!("<img src='{u}' alt=''>"))
-                } else {
-                    format!("<span>{}</span>", esc(b.icon.trim()))
-                };
-                let inner = format!("{icon}{}", esc(b.name.trim()));
-                let tip = if b.tip.trim().is_empty() { String::new() } else { format!(" title='{}'", esc(b.tip.trim())) };
-                match link(&b.link) {
-                    Some(u) => format!("<a class='chip' style='background:{bg}'{tip} href='{u}' target='_blank' rel='noopener'>{inner}</a>"),
-                    None => format!("<span class='chip' style='background:{bg}'{tip}>{inner}</span>"),
-                }
-            }).collect();
-            format!("<section class='badges reveal'>{chips}</section>")
-        }
-        _ => String::new(),
-    }
-}
-
-/// The whole page as one self-contained HTML string.
-pub fn html(bio: &Bio, badges: &[CustomBadge]) -> String {
-    let name = if bio.display.trim().is_empty() {
-        if bio.username.trim().is_empty() { "Your name".to_owned() } else { bio.username.trim().to_owned() }
-    } else {
-        bio.display.trim().to_owned()
-    };
-    let user = (!bio.username.trim().is_empty()).then(|| format!("<p class='user'>@{}</p>", esc(bio.username.trim()))).unwrap_or_default();
-    let status = (!bio.status.trim().is_empty()).then(|| format!("<div class='status'><i></i>{}</div>", esc(bio.status.trim()))).unwrap_or_default();
-    let avatar = pic(&bio.avatar).map_or_else(
-        || format!("<div class='avatar ph'>{}</div>", esc(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().as_str())),
-        |u| format!("<div class='avatar' style=\"background-image:url('{u}')\"></div>"),
-    );
-    let banner = pic(&bio.banner).map_or_else(|| "<div class='banner'></div>".into(), |u| format!("<div class='banner' style=\"background-image:url('{u}')\"></div>"));
-    let bg = pic(&bio.background).map(|u| format!("background-image:url('{u}');background-size:cover;background-position:center;")).unwrap_or_default();
-    let body: String = bio.sections.iter().map(|s| section(bio, badges, *s)).collect();
-    let (a1, a2) = (hex(bio.accent), hex(bio.accent2));
-    format!(
-        "<!DOCTYPE html>\n<html lang='en'><head><meta charset='utf-8'>\
-<meta name='viewport' content='width=device-width,initial-scale=1'>\
-<title>{title}</title>\
-<style>{css}</style></head>\
-<body style=\"--a:{a1};--b:{a2};{bg}\">\
-<div class='glow'></div>\
-<main class='card'>{banner}\
-<div class='head'>{avatar}{status}<h1>{name}</h1>{user}</div>\
-{body}\
-<footer>made with <b>LiquidGlass</b></footer>\
-</main>\
-<script>{js}</script></body></html>",
-        title = esc(&name),
-        css = CSS,
-        js = JS,
-        a1 = a1,
-        a2 = a2,
-        bg = bg,
-        banner = banner,
-        avatar = avatar,
-        status = status,
-        name = esc(&name),
-        user = user,
-        body = body,
-    )
-}
-
-const CSS: &str = "\
-*{box-sizing:border-box;margin:0;padding:0}\
-:root{--ease:cubic-bezier(.2,.9,.25,1)}\
-html{scroll-behavior:smooth}\
-body{font-family:'Inter','Segoe UI',system-ui,-apple-system,sans-serif;background:#07060e;color:#ece9f6;min-height:100vh;display:flex;align-items:flex-start;justify-content:center;padding:48px 16px;position:relative;overflow-x:hidden}\
-body::after{content:'';position:fixed;inset:0;background:radial-gradient(900px 500px at 50% -10%,color-mix(in srgb,var(--a) 40%,transparent),transparent 70%),linear-gradient(180deg,var(--b),#05040a 60%);z-index:-2}\
-.glow{position:fixed;width:60vw;height:60vw;left:50%;top:-20%;transform:translateX(-50%);background:radial-gradient(closest-side,color-mix(in srgb,var(--a) 55%,transparent),transparent);filter:blur(60px);opacity:.55;z-index:-1;animation:float 9s var(--ease) infinite alternate}\
-@keyframes float{to{transform:translateX(-50%) translateY(30px) scale(1.1)}}\
-.card{width:min(100%,560px);background:rgba(18,15,30,.55);backdrop-filter:blur(26px) saturate(1.3);-webkit-backdrop-filter:blur(26px) saturate(1.3);border:1px solid rgba(255,255,255,.09);border-radius:30px;overflow:hidden;box-shadow:0 40px 90px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.08);animation:rise .9s var(--ease) both}\
-@keyframes rise{from{opacity:0;transform:translateY(28px)}}\
-.banner{height:150px;background:linear-gradient(120deg,var(--a),color-mix(in srgb,var(--a) 20%,#1a1230));background-size:cover;background-position:center;position:relative}\
-.banner::after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,transparent,rgba(18,15,30,.6))}\
-.head{padding:0 26px 22px;text-align:center;position:relative;margin-top:-52px}\
-.avatar{width:104px;height:104px;border-radius:50%;margin:0 auto;background:#1a1530 center/cover;border:4px solid rgba(18,15,30,.9);box-shadow:0 10px 30px rgba(0,0,0,.5),0 0 0 2px color-mix(in srgb,var(--a) 60%,transparent);position:relative;z-index:2;display:grid;place-items:center;font-size:40px;font-weight:700;color:#fff}\
-.status{display:inline-flex;align-items:center;gap:7px;margin:14px auto 0;padding:5px 12px;border-radius:999px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);font-size:13px;color:#cfc8e6}\
-.status i{width:9px;height:9px;border-radius:50%;background:#43e07f;box-shadow:0 0 10px #43e07f}\
-h1{margin-top:12px;font-size:27px;font-weight:800;letter-spacing:-.02em}\
-.user{color:color-mix(in srgb,var(--a) 70%,#b9b2d6);font-size:15px;margin-top:3px;font-weight:600}\
-.about{padding:4px 26px 0;text-align:center;color:#c7c1dc;line-height:1.6;font-size:15px}\
-.badges{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:18px 26px 4px}\
-.chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;color:#fff;font-size:13px;font-weight:600;text-decoration:none;box-shadow:0 4px 14px rgba(0,0,0,.3);transition:transform .25s var(--ease)}\
-.chip:hover{transform:translateY(-2px) scale(1.04)}.chip img,.chip span{width:16px;height:16px;object-fit:cover;border-radius:4px;display:inline-block;text-align:center;line-height:16px}\
-.socials{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;padding:20px 26px}\
-.social{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);color:#d9d4ec;transition:all .28s var(--ease)}\
-.social:hover{transform:translateY(-4px);background:var(--a);color:#fff;border-color:transparent;box-shadow:0 12px 26px color-mix(in srgb,var(--a) 50%,transparent)}\
-.social svg{width:22px;height:22px;fill:currentColor}\
-.links{display:flex;flex-direction:column;gap:11px;padding:8px 26px 20px}\
-.link-card{display:flex;align-items:center;gap:14px;padding:15px 18px;border-radius:16px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);color:#ece9f6;text-decoration:none;transition:all .28s var(--ease)}\
-.link-card:hover{transform:translateX(4px);background:rgba(255,255,255,.08);border-color:color-mix(in srgb,var(--a) 50%,transparent)}\
-.link-card img,.link-card .emoji{width:34px;height:34px;border-radius:9px;object-fit:cover;display:grid;place-items:center;font-size:20px;background:rgba(255,255,255,.05);flex:none}\
-.link-card b{font-size:15px}.link-card small{display:block;color:#a79fc4;font-size:12.5px;margin-top:2px}\
-h3{padding:14px 26px 0;font-size:13px;text-transform:uppercase;letter-spacing:.14em;color:#8e86ad}\
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px 26px 22px}\
-.card.game,.card.work{display:flex;flex-direction:column;border-radius:16px;overflow:hidden;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);color:#ece9f6;text-decoration:none;transition:all .3s var(--ease)}\
-.card.game:hover,.card.work:hover{transform:translateY(-4px);border-color:color-mix(in srgb,var(--a) 55%,transparent);box-shadow:0 16px 34px rgba(0,0,0,.4)}\
-.thumb,.ph{height:94px;background:#221a3a center/cover}.ph{background:linear-gradient(120deg,color-mix(in srgb,var(--a) 30%,#221a3a),#1a1430)}\
-.grid div{padding:12px 13px}.grid b{font-size:14px}.grid small{color:color-mix(in srgb,var(--a) 70%,#a59ec0);font-size:12px;display:block;margin:2px 0}.grid p{color:#b2abc9;font-size:12.5px;line-height:1.5;margin-top:4px}\
-footer{text-align:center;padding:18px;color:#6f6790;font-size:12.5px;border-top:1px solid rgba(255,255,255,.05)}footer b{color:color-mix(in srgb,var(--a) 80%,#fff)}\
-.reveal{opacity:0;transform:translateY(16px);animation:up .7s var(--ease) forwards}\
-@keyframes up{to{opacity:1;transform:none}}\
-@media(max-width:480px){.grid{grid-template-columns:1fr}h1{font-size:23px}}\
-";
-
-const JS: &str = "\
-document.querySelectorAll('.reveal').forEach((el,i)=>{el.style.animationDelay=(i*0.08+0.2)+'s'});\
-const c=document.querySelector('.card');\
-addEventListener('pointermove',e=>{const r=innerWidth,x=(e.clientX/r-.5)*6;c.style.transform='perspective(1000px) rotateY('+x+'deg)'});\
-addEventListener('pointerleave',()=>{c.style.transform=''});\
-";
-
-// ---- editing and preview, inside RustCord -------------------------------------
-
-use crate::app::RustCord;
-use crate::i18n::tr;
-use crate::style::{bold_font, icon, Theme};
-use crate::ui::button::{icon_button, Button, Size};
-use crate::ui::settings::note;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, ComboBox, CursorIcon, FontId, Frame, Margin, Rect, RichText, Rounding, Sense, Stroke, TextEdit, Ui};
-use model::{Game, LinkCard, Rgb, Social, Work};
-use super::control::{subheading, switch};
+use super::badges;
+use super::control::{amounts, choice, percent, pixels, subheading, switch};
+use super::model::{self, Bio, BioEffect, BioLayout, Game, LinkCard, Rgb, Section, Social, Work};
+use super::net::{ending, Body, Job};
 use super::picker::colour;
-use super::rgb;
+use super::{rgb, studio};
+use crate::app::RustCord;
+use crate::backend::Command;
+use crate::i18n::{tr, trf};
+use crate::style::{bold_font, icon, icon_font, medium, Theme};
+use crate::ui::button::{icon_button, Button, Size};
+use crate::ui::person_look::{self, SCHEME};
+use crate::ui::settings::note;
+use discord::model::{AvatarDecoration, DisplayNameStyle, Gif, User};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Id, Key, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::epaint::RectShape;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::Receiver;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-/// Socials with a known brand: id, name, colour.
-const KINDS: [(&str, &str, Rgb); 8] = [
-    ("discord", "Discord", [88, 101, 242]),
-    ("youtube", "YouTube", [230, 33, 23]),
-    ("x", "X", [26, 29, 33]),
-    ("instagram", "Instagram", [214, 41, 118]),
-    ("tiktok", "TikTok", [37, 37, 45]),
-    ("twitch", "Twitch", [145, 70, 255]),
-    ("github", "GitHub", [64, 70, 78]),
-    ("spotify", "Spotify", [30, 185, 84]),
+/// Marks the picture services' answers that are for here.
+pub(super) const TAG: &str = "bio|";
+/// A file larger than this isn't taken.
+const MAX_FILE: u64 = 64 << 20;
+const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4"];
+const SONGS: [&str; 6] = ["mp3", "wav", "ogg", "flac", "m4a", "aac"];
+
+// ---- the services one can be on --------------------------------------------
+
+/// A service: its id, name, where a name on it leads ("{}"), and its sign.
+#[derive(serde::Deserialize)]
+struct Service {
+    id: String,
+    name: String,
+    url: String,
+    path: String,
+}
+
+fn services() -> &'static Vec<Service> {
+    static ALL: OnceLock<Vec<Service>> = OnceLock::new();
+    ALL.get_or_init(|| serde_json::from_str(include_str!("../../../assets/glass/socials.json")).unwrap_or_default())
+}
+
+fn service(kind: &str) -> Option<&'static Service> {
+    services().iter().find(|s| s.id == kind.trim().to_ascii_lowercase())
+}
+
+/// Where a social leads: the link typed, or the name typed on its service.
+fn leads_to(s: &Social) -> Option<String> {
+    let typed = s.url.trim();
+    if typed.starts_with("https://") || typed.starts_with("http://") {
+        return Some(typed.to_owned());
+    }
+    let name = typed.trim_start_matches('@');
+    let of = service(&s.kind)?;
+    // (A name, never something that leads elsewhere.)
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    (plain && !of.url.is_empty()).then(|| of.url.replace("{}", name))
+}
+
+/// How finely a drawing `side` points wide is made: its texture is kept at the
+/// size it is first shown at, so each size has an address of its own.
+fn fine(ui: &Ui, side: f32) -> u32 {
+    ((side * ui.ctx().pixels_per_point() / 16.0).ceil() as u32 * 16).clamp(16, 256)
+}
+
+/// The service's sign in white, to be tinted, for a place `side` wide.
+fn sign(ui: &Ui, of: &Service, side: f32) -> String {
+    let px = fine(ui, side);
+    let uri = format!("bytes://bio-{}-{px}.svg", of.id);
+    let svg = || format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{px}\" height=\"{px}\" viewBox=\"0 0 24 24\"><path fill=\"#fff\" d=\"{}\"/></svg>", of.path);
+    if ui.ctx().data_mut(|d| !std::mem::replace(d.get_temp_mut_or_default::<bool>(Id::new(&uri)), true)) {
+        ui.ctx().include_bytes(uri.clone(), svg().into_bytes());
+    }
+    uri
+}
+
+/// A badge's picture, as fine as `side` needs.
+fn badge(ui: &Ui, icon: &str, side: f32) -> String {
+    format!("{icon}#{}", fine(ui, side))
+}
+
+/// Looks to start from: name, main colour, behind it, how solid, how strong an edge.
+const THEMES: [(&str, Rgb, Rgb, f32, f32); 7] = [
+    ("Glass", [255, 255, 255], [14, 14, 18], 45.0, 60.0),
+    ("Dark", [150, 158, 190], [18, 20, 30], 80.0, 20.0),
+    ("Black", [255, 255, 255], [0, 0, 0], 95.0, 10.0),
+    ("Purple", [186, 120, 255], [26, 12, 46], 55.0, 70.0),
+    ("Red", [255, 92, 92], [34, 8, 12], 55.0, 70.0),
+    ("Blue", [96, 165, 255], [8, 18, 44], 55.0, 70.0),
+    ("Minimal", [235, 235, 240], [22, 22, 26], 0.0, 0.0),
 ];
 
-fn kind_colour(kind: &str) -> Color32 {
-    let k = kind.trim().to_ascii_lowercase();
-    KINDS.iter().find(|x| x.0 == k).map_or(Color32::from_rgb(120, 120, 135), |x| rgb(x.2))
-}
-fn kind_name(kind: &str) -> String {
-    let k = kind.trim();
-    KINDS.iter().find(|x| x.0 == k.to_ascii_lowercase()).map(|x| x.1.to_owned()).unwrap_or_else(|| if k.is_empty() { tr("Link").to_owned() } else { k.to_owned() })
+/// Discord's display-name fonts and effects, by its numbers.
+const FONTS: [(u32, &str); 12] = [(11, "gg sans"), (3, "Sakura"), (4, "Jellybean"), (6, "Modern"), (7, "Medieval"), (8, "8Bit"), (10, "Vampyre"), (12, "Tempo"), (13, "Monkey Bars"), (14, "Mainframe"), (15, "Headbang"), (16, "Journal")];
+const EFFECTS: [(u32, &str); 8] = [(6, "Glow"), (1, "Solid"), (2, "Gradient"), (3, "Neon"), (4, "Toon"), (5, "Pop"), (7, "Prism"), (8, "Gummy")];
+
+/// Popular games offered as quick picks; any other name can be typed in.
+const GAMES: [&str; 12] =
+    ["Roblox", "Minecraft", "Valorant", "Fortnite", "League of Legends", "CS2", "Genshin Impact", "Overwatch 2", "Apex Legends", "Call of Duty", "GTA V", "osu!"];
+
+// ---- what is being done on the page ----------------------------------------
+
+/// Something on the profile that is a picture or a song.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+enum Slot {
+    Avatar,
+    Banner,
+    Background,
+    Cover,
+    Song,
+    Game(usize),
+    Work(usize),
 }
 
-/// Preset themes: name, main colour, the wash behind.
-const THEMES: [(&str, Rgb, Rgb); 7] = [
-    ("Glass", [139, 92, 246], [17, 12, 32]),
-    ("Dark", [124, 131, 158], [18, 20, 30]),
-    ("Black", [150, 150, 160], [6, 6, 9]),
-    ("Purple", [168, 85, 247], [26, 12, 46]),
-    ("Red", [239, 68, 68], [34, 10, 14]),
-    ("Blue", [59, 130, 246], [10, 18, 40]),
-    ("Minimal", [210, 210, 220], [22, 22, 26]),
+impl Slot {
+    fn of(self, bio: &mut Bio) -> Option<&mut String> {
+        Some(match self {
+            Slot::Avatar => &mut bio.avatar,
+            Slot::Banner => &mut bio.banner,
+            Slot::Background => &mut bio.background,
+            Slot::Cover => &mut bio.cover,
+            Slot::Song => &mut bio.music,
+            Slot::Game(i) => &mut bio.games.get_mut(i)?.image,
+            Slot::Work(i) => &mut bio.works.get_mut(i)?.image,
+        })
+    }
+    fn wide(self) -> bool {
+        matches!(self, Slot::Banner | Slot::Background)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Page {
+    #[default]
+    Me,
+    Pictures,
+    Card,
+    Frame,
+    Badges,
+    Socials,
+    Games,
+    Links,
+    Music,
+    Order,
+}
+
+const PAGES: [(Page, &str); 10] = [
+    (Page::Me, "Who you are"),
+    (Page::Pictures, "Pictures"),
+    (Page::Card, "Look of the card"),
+    (Page::Frame, "Avatar decoration"),
+    (Page::Badges, "Badges"),
+    (Page::Socials, "Socials"),
+    (Page::Games, "Games"),
+    (Page::Links, "Links and projects"),
+    (Page::Music, "Music"),
+    (Page::Order, "Order"),
 ];
 
+/// A picture found: how it is shown in the gallery, and what is taken.
+#[derive(Clone)]
+struct Found {
+    thumb: String,
+    full: String,
+}
+
+/// The gallery under a picture's field.
+struct Gallery {
+    slot: Slot,
+    moving: bool,
+    typed: String,
+    /// What was asked for last (None: nothing yet), and when typing changed it.
+    asked: Option<(bool, String)>,
+    edited: Option<Instant>,
+    found: Vec<Found>,
+    waiting: usize,
+    error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Desk {
+    page: Page,
+    /// The profile fills the window.
+    pub(super) full: bool,
+    gallery: Option<Gallery>,
+    /// Links that were looked behind: what was wrong with them, if something was.
+    links: HashMap<String, Option<String>>,
+    /// The links as they are, and since when: one being typed isn't asked for.
+    settled: HashMap<Slot, (String, Instant)>,
+    file: Option<(Slot, Receiver<Result<String, String>>)>,
+    find: String,
+}
+
+/// An address that is a file itself, by its ending.
+fn direct(url: &str) -> bool {
+    url.starts_with(SCHEME) || PICTURES.contains(&ending(url).as_str()) || SONGS.contains(&ending(url).as_str())
+}
+
+impl Desk {
+    /// Links that may be pages, once they stand still: what is behind them is asked for.
+    fn look_behind(&mut self, bio: &mut Bio, ctx: &egui::Context) -> Vec<Job> {
+        let slots = [Slot::Avatar, Slot::Banner, Slot::Background, Slot::Cover].into_iter().chain((0..bio.games.len()).map(Slot::Game)).chain((0..bio.works.len()).map(Slot::Work));
+        let mut jobs = Vec::new();
+        for slot in slots {
+            let Some(url) = slot.of(bio).map(|v| v.trim().to_owned()) else { continue };
+            if !url.starts_with("https://") || direct(&url) || self.links.contains_key(&url) {
+                continue;
+            }
+            let (was, since) = self.settled.entry(slot).or_insert_with(|| (String::new(), Instant::now()));
+            if *was != url {
+                (*was, *since) = (url, Instant::now());
+            } else if since.elapsed() > Duration::from_millis(500) {
+                self.links.insert(url.clone(), None);
+                jobs.push(Job::Real(url));
+                continue;
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        jobs
+    }
+
+    /// The page with what is put back.
+    pub(super) fn at_order(&self) -> bool {
+        self.page == Page::Order
+    }
+    pub(super) fn page_number(&self) -> u8 {
+        self.page as u8
+    }
+
+    /// What is behind `url`: it takes the link's place wherever that is. True
+    /// when it did.
+    pub(super) fn looked(&mut self, url: &str, result: Result<String, String>, bio: &mut Bio) -> bool {
+        let mut changed = false;
+        match result {
+            Ok(real) => {
+                self.links.insert(real.clone(), None);
+                let (games, works) = (bio.games.iter_mut().map(|g| &mut g.image), bio.works.iter_mut().map(|w| &mut w.image));
+                for v in [&mut bio.avatar, &mut bio.banner, &mut bio.background, &mut bio.cover].into_iter().chain(games).chain(works) {
+                    if v.trim() == url && *v != real {
+                        *v = real.clone();
+                        changed = true;
+                    }
+                }
+            }
+            Err(e) => drop(self.links.insert(url.to_owned(), Some(e))),
+        }
+        changed
+    }
+
+    /// A picture service's answer, for the gallery that asked.
+    pub(super) fn pictures(&mut self, tag: &str, result: Result<Value, String>) {
+        let Some(g) = &mut self.gallery else { return };
+        let mut parts = tag.trim_start_matches(TAG).splitn(2, '|');
+        let (from, words) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        if g.asked != Some((false, words.to_owned())) {
+            return;
+        }
+        g.waiting = g.waiting.saturating_sub(1);
+        match result {
+            Ok(v) => {
+                let pics = match from {
+                    "wall" => studio::from_wallhaven(&v),
+                    "anime" => studio::from_safebooru(&v),
+                    _ => studio::from_openverse(&v),
+                };
+                g.found.extend(pics.into_iter().map(|p| Found { thumb: small(&p.thumb), full: p.full }));
+            }
+            Err(e) => g.error = Some(e),
+        }
+    }
+
+    /// GIFs from Discord's own search, for the gallery that asked.
+    pub(super) fn gifs(&mut self, query: &Option<String>, result: &Result<Vec<Gif>, String>) {
+        let Some(g) = self.gallery.as_mut().filter(|g| g.asked == Some((true, query.clone().unwrap_or_default()))) else { return };
+        g.waiting = 0;
+        match result {
+            Ok(list) => g.found = list.iter().filter(|g| g.animated().starts_with("https://")).map(|g| Found { thumb: g.still().to_owned(), full: g.animated().to_owned() }).collect(),
+            Err(e) => g.error = Some(e.clone()),
+        }
+    }
+}
+
+impl super::control::ControlCentre {
+    pub(crate) fn bio_gifs(&mut self, query: &Option<String>, result: &Result<Vec<Gif>, String>) {
+        self.bio.gifs(query, result);
+    }
+}
+
+/// Safebooru gives whole drawings only: its small ones are beside them.
+fn small(url: &str) -> String {
+    match url.strip_prefix("https://safebooru.org/images/").and_then(|p| p.split_once('/')) {
+        Some((dir, file)) => format!("https://safebooru.org/thumbnails/{dir}/thumbnail_{}.jpg", file.rsplit_once('.').map_or(file, |f| f.0)),
+        None => url.to_owned(),
+    }
+}
+
+/// Copies `from` to RustCord's folder; the address it has there.
+fn keep_file(from: &std::path::Path, used: &str) -> Result<String, String> {
+    if std::fs::metadata(from).map_err(|e| e.to_string())?.len() > MAX_FILE {
+        return Err(trf("it is larger than {n} MB", &[("n", &(MAX_FILE >> 20))]));
+    }
+    let end = from.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if !PICTURES.contains(&end.as_str()) && !SONGS.contains(&end.as_str()) {
+        return Err(tr("it isn't a picture RustCord can show").to_owned());
+    }
+    let dir = person_look::dir().ok_or_else(|| tr("RustCord couldn't write that file.").to_owned())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // (Those taken before that nothing uses any more.)
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let name = old.file_name().to_string_lossy().into_owned();
+        if name.starts_with("bio-") && !used.contains(&name) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    let name = format!("bio-{}.{end}", chrono::Utc::now().timestamp_millis());
+    std::fs::copy(from, dir.join(&name)).map_err(|e| e.to_string())?;
+    Ok(format!("{SCHEME}{name}"))
+}
+
+/// Asks for a file and takes it, on a thread.
+fn choose_file(ctx: &egui::Context, song: bool, used: String) -> Option<Receiver<Result<String, String>>> {
+    let (title, kinds): (_, &[&str]) = if song { ("Choose a song", &SONGS) } else { ("Choose a Picture", &PICTURES) };
+    let path = rfd::FileDialog::new().set_title(tr(title)).add_filter(tr(title), kinds).pick_file()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::Builder::new()
+        .name("rustcord-bio-file".into())
+        .spawn(move || {
+            let _ = tx.send(keep_file(&path, &used));
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(rx)
+}
+
+// ---- drawing ---------------------------------------------------------------
+
+/// The part of a `size` picture that fills `rect`: `at` across and down, and how near.
+fn part(rect: Vec2, size: Vec2, at: [f32; 3]) -> Rect {
+    let k = (rect.x / rect.y.max(1.0)) / (size.x / size.y.max(1.0)).max(0.001);
+    let shown = if k < 1.0 { vec2(k, 1.0) } else { vec2(1.0, 1.0 / k) } / (at[2] / 100.0).max(1.0);
+    Rect::from_min_size(pos2((1.0 - shown.x) * at[0] / 100.0, (1.0 - shown.y) * at[1] / 100.0), shown)
+}
+
+/// A picture, GIF or clip over all of `rect`, moving if it does. `fade`: it
+/// melts away towards the bottom. False while there is nothing to show.
+fn media(ui: &Ui, rect: Rect, rounding: Rounding, url: &str, at: [f32; 3], fade: bool) -> bool {
+    let url = url.trim();
+    if !url.starts_with("https://") && !url.starts_with(SCHEME) {
+        return false;
+    }
+    let kind = ending(url);
+    let clip = kind == "mp4";
+    let frame = matches!(kind.as_str(), "gif" | "mp4" | "webp").then(|| crate::video::frame_uri(&crate::video::effect_key(url, rect.width() * ui.ctx().pixels_per_point()), crate::ui::animating())).flatten();
+    let Some(uri) = frame.or_else(|| (!clip).then(|| url.to_owned())) else { return false };
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri).load_for_size(ui.ctx(), rect.size()) else { return false };
+    let uv = part(rect.size(), texture.size, at);
+    let slice = |r: Rect, rounding: Rounding, alpha: f32| {
+        let y = |v: f32| uv.top() + uv.height() * (v - rect.top()) / rect.height();
+        let uv = Rect::from_min_max(pos2(uv.left(), y(r.top())), pos2(uv.right(), y(r.bottom())));
+        ui.painter().add(RectShape { fill_texture_id: texture.id, uv, ..RectShape::filled(r, rounding, Color32::WHITE.gamma_multiply(alpha)) });
+    };
+    if !fade {
+        slice(rect, rounding, 1.0);
+        return true;
+    }
+    let solid = rect.top() + (rect.height() * 0.4).floor();
+    slice(rect.with_max_y(solid + 1.0), Rounding { sw: 0.0, se: 0.0, ..rounding }, 1.0);
+    let mut mesh = egui::Mesh::with_texture(texture.id);
+    let v = uv.top() + uv.height() * (solid - rect.top()) / rect.height();
+    for (y, v, alpha) in [(solid, v, 1.0), (rect.bottom(), uv.bottom(), 0.0)] {
+        for (x, u) in [(rect.left(), uv.left()), (rect.right(), uv.right())] {
+            mesh.vertices.push(egui::epaint::Vertex::new(pos2(x, y), pos2(u, v), Color32::WHITE.gamma_multiply(alpha)));
+        }
+    }
+    mesh.indices.extend([0, 1, 2, 1, 3, 2]);
+    ui.painter().add(egui::Shape::mesh(mesh));
+    true
+}
+
+/// `fill` as it is. (LiquidGlass makes glass of rectangles, which shows what
+/// lies under the whole layer: here that would leave out the profile's own
+/// background. An outline drawn point by point it lets be.)
+fn plain(ui: &Ui, rect: Rect, round: f32, fill: Color32) {
+    let mut around = Vec::new();
+    egui::epaint::tessellator::path::rounded_rectangle(&mut around, rect, Rounding::same(round.min(rect.width().min(rect.height()) / 2.0)));
+    ui.painter().add(egui::Shape::convex_polygon(around, fill, Stroke::NONE));
+}
+
+/// `uri` in `rect`, or nothing while it isn't there (never egui's warning sign).
+fn quiet(ui: &Ui, rect: Rect, uri: String, tint: Color32) -> bool {
+    let image = egui::Image::new(uri).tint(tint);
+    let there = matches!(image.load_for_size(ui.ctx(), rect.size()), Ok(egui::load::TexturePoll::Ready { .. }));
+    if there {
+        crate::ui::paint_contained(ui, rect, image);
+    }
+    there
+}
+
+/// `text` in one line no wider than `w`.
+fn line(ui: &Ui, text: &str, font: FontId, color: Color32, w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(1.0));
+    ui.painter().layout_job(job)
+}
+
+/// What was pressed on the profile.
 enum Act {
+    Open(String),
+    Song,
+    Seek(f32),
+}
+
+/// One of the small boxes on the card.
+struct Tile {
+    image: String,
+    title: String,
+    sub: String,
+    more: String,
+    url: String,
+    /// Your Discord: its status as a dot. Or the clock.
+    status: Option<String>,
+    clock: bool,
+}
+
+/// All the profile shows, gathered before it is drawn.
+struct Shown<'a> {
+    bio: &'a Bio,
+    me: Option<&'a User>,
+    name: String,
+    /// Pictures of badges, and those of your own making.
+    badges: Vec<&'static str>,
+    custom: Vec<&'a model::CustomBadge>,
+    tiles: Vec<Tile>,
+    song: crate::audio::TrackState,
+    frost: bool,
+}
+
+fn shown<'a>(bio: &'a Bio, me: Option<&'a User>, custom: &'a [model::CustomBadge], store: &crate::store::Store, audio: &crate::audio::AudioPlayer) -> Shown<'a> {
+    let own = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+    let name = own(&bio.display).or_else(|| own(&bio.username)).or_else(|| me.map(|u| crate::streamer::name(u).into_owned())).unwrap_or_else(|| tr("Your name").to_owned());
+    let mut tiles = Vec::new();
+    if let Some(u) = me.filter(|_| bio.discord) {
+        let doing = store.activities_of(u.id);
+        let (sub, image) = match (doing.iter().find(|a| a.kind != 4), doing.iter().find(|a| a.kind == 4).and_then(|a| a.state.clone())) {
+            // (Listening: the song says more than "Spotify".)
+            (Some(a), _) if a.kind == 2 => (a.details.clone().unwrap_or_else(|| a.name.clone()), a.large_image_url()),
+            (Some(a), _) => (a.name.clone(), a.large_image_url()),
+            (None, Some(said)) => (said, None),
+            (None, None) => (tr("Currently doing nothing").to_owned(), None),
+        };
+        tiles.push(Tile { image: u.avatar_or_default(80), title: crate::streamer::name(u).into_owned(), sub, more: image.unwrap_or_default(), url: String::new(), status: Some(store.status_of(u.id).to_owned()), clock: false });
+    }
+    if bio.clock {
+        let now = chrono::Local::now();
+        tiles.push(Tile { image: String::new(), title: tr("Time").to_owned(), sub: now.format("%-I:%M %p").to_string(), more: String::new(), url: String::new(), status: None, clock: true });
+    }
+    let tile = |image: &str, title: &str, sub: String, url: &str| Tile { image: image.to_owned(), title: title.trim().to_owned(), sub, more: String::new(), url: url.trim().to_owned(), status: None, clock: false };
+    let both = |a: &str, b: &str| [a.trim(), b.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    for s in &bio.sections {
+        match s {
+            Section::Links => tiles.extend(bio.links.iter().filter(|l| !l.title.trim().is_empty()).map(|l| tile(&l.icon, &l.title, l.about.trim().to_owned(), &l.url))),
+            Section::Games => tiles.extend(bio.games.iter().filter(|g| !g.name.trim().is_empty()).map(|g| tile(&g.image, &g.name, both(&g.username, &g.about), &g.url))),
+            Section::Portfolio => tiles.extend(bio.works.iter().filter(|w| !w.title.trim().is_empty()).map(|w| tile(&w.image, &w.title, w.about.trim().to_owned(), &w.url))),
+            _ => {}
+        }
+    }
+    let worn = bio.shows(Section::Badges);
+    Shown {
+        name,
+        badges: badges::ALL.iter().filter(|b| worn && bio.badges.contains(b.id)).map(|b| b.icon).collect(),
+        custom: custom.iter().filter(|b| worn && b.on).collect(),
+        tiles,
+        song: audio.state(bio.music.trim()),
+        frost: false,
+        bio,
+        me,
+    }
+}
+
+/// The background and what moves over it.
+fn behind(ui: &Ui, rect: Rect, rounding: Rounding, bio: &Bio) {
+    let p = ui.painter();
+    plain(ui, rect, rounding.nw, rgb(bio.accent2));
+    if media(ui, rect, rounding, &bio.background, bio.background_at, false) {
+        plain(ui, rect, rounding.nw, Color32::from_black_alpha(70));
+    }
+    if bio.effect == BioEffect::None {
+        return;
+    }
+    let time = if crate::ui::may_animate() { ui.input(|i| i.time) as f32 } else { 0.0 };
+    // (From its number alone: nothing to keep between frames.)
+    let of = |i: usize, k: u32| ((i as u32).wrapping_mul(2_654_435_761).wrapping_add(k.wrapping_mul(0x9e37_79b9)).rotate_left(k * 7 + 5).wrapping_mul(0x85eb_ca6b) >> 8) as f32 / 16_777_216.0;
+    let clip = p.with_clip_rect(rect.intersect(ui.clip_rect()));
+    let seen = |a: f32| Color32::WHITE.gamma_multiply(a);
+    for i in 0..(rect.area() / 4200.0).clamp(30.0, 220.0) as usize {
+        let (x, y, z) = (of(i, 1), of(i, 2), of(i, 3));
+        let at = |x: f32, y: f32| rect.min + vec2(x.rem_euclid(1.0) * rect.width(), y.rem_euclid(1.0) * rect.height());
+        match bio.effect {
+            BioEffect::Snow => drop(clip.circle_filled(at(x + (time * 0.4 + z * 9.0).sin() * 0.012, y + time * (0.03 + z * 0.05)), 1.0 + z * 1.8, seen(0.35 + z * 0.5))),
+            BioEffect::Rain => {
+                let from = at(x, y + time * (0.9 + z * 0.7));
+                clip.line_segment([from, from + vec2(-1.0, 9.0 + z * 9.0)], Stroke::new(1.0_f32, seen(0.16 + z * 0.22)));
+            }
+            _ => drop(clip.circle_filled(at(x, y), 0.6 + z * 1.3, seen(0.15 + 0.75 * (0.5 + 0.5 * (time * (0.6 + z * 1.6) + x * 40.0).sin())))),
+        }
+    }
+    if crate::ui::may_animate() {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
+/// A glass panel of the profile, its edge alight.
+/// (`frost`: the background is in a layer under this one, and blurs through.)
+fn panel(ui: &Ui, rect: Rect, bio: &Bio, k: f32, frost: bool) {
+    let p = ui.painter();
+    let round = bio.round * k;
+    let edge = bio.edge / 100.0;
+    for i in 1..=6 {
+        p.rect_stroke(rect.expand(i as f32 * 1.4 * k), round + i as f32 * 1.4 * k, Stroke::new(1.6 * k, rgb(bio.accent).gamma_multiply(edge * 0.13 * (1.0 - i as f32 / 7.0))));
+    }
+    if frost && super::active() {
+        super::mark(rect, model::Part::Profiles, super::gpu::Pulse::Still, 0.0);
+        p.rect_filled(rect, round, Color32::from_rgb(20, 20, 24));
+    }
+    plain(ui, rect, round, Color32::from_black_alpha((bio.solid / 100.0 * 255.0) as u8));
+}
+
+/// White, `a` of 255 solid.
+fn white(a: u8) -> Color32 {
+    // (egui's own `from_white_alpha` counts in light, and comes out far brighter.)
+    Color32::from_rgba_premultiplied(a, a, a, a)
+}
+
+const PAD: f32 = 18.0;
+const AVATAR: f32 = 68.0;
+const TILE: f32 = 58.0;
+const SONG: f32 = 64.0;
+
+/// Draws the profile in `area`, as large as fits up to `most` times its size.
+fn profile(ui: &mut Ui, area: Rect, s: &Shown, most: f32) -> Option<Act> {
+    // How high it is at its usual size decides how large it can be.
+    let usual = laid(ui, area, s, 1.0, false).0;
+    let k = most.min((area.height() - 28.0) / usual).min((area.width() - 40.0) / 560.0).max(0.45);
+    let (h, _) = laid(ui, area, s, k, false);
+    let w = 560.0 * k;
+    let top = Rect::from_center_size(area.center(), vec2(w, h.min(area.height())));
+    laid(ui, top, s, k, true).1
+}
+
+/// The profile `k` times its usual size, from the top of `area` down: how high
+/// it is and what was pressed. It is only measured unless `draw`.
+fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<Act>) {
+    let bio = s.bio;
+    let accent = rgb(bio.accent);
+    let (w, pad) = (560.0 * k, PAD * k);
+    let left = area.center().x - w / 2.0;
+    let inner = w - 2.0 * pad;
+    let middle = bio.layout == BioLayout::Middle;
+    let av = AVATAR * k * if middle { 1.2 } else { 1.0 };
+    let banner = !bio.banner.trim().is_empty();
+    let mut act = None;
+
+    // ---- heights
+    let about = Some(bio.about.trim()).filter(|a| !a.is_empty() && bio.shows(Section::About));
+    let text_w = if middle { inner } else { inner - av - 14.0 * k };
+    let font = FontId::proportional(13.5 * k);
+    let wrapped = |text: &str| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font.clone(), white(215), text_w);
+        job.halign = if middle { egui::Align::Center } else { egui::Align::LEFT };
+        job
+    };
+    let about_h = about.map_or(0.0, |a| ui.painter().layout_job(wrapped(a)).size().y + 4.0 * k);
+    let username = bio.username.trim().trim_start_matches('@');
+    let user_h = if username.is_empty() { 0.0 } else { 17.0 * k };
+    let name_h = 28.0 * k;
+    let badge_h = 24.0 * k;
+    let any_badge = !s.badges.is_empty() || !s.custom.is_empty();
+    // (In the middle the picture stands over the card's edge.)
+    let over = if middle { av * 0.5 } else { 0.0 };
+    let text_h = name_h + user_h + about_h + if middle && any_badge { badge_h + 6.0 * k } else { 0.0 };
+    let head_top = if middle { av * 0.5 + 8.0 * k } else if banner { pad + 40.0 * k } else { pad };
+    let head_h = if middle { text_h } else { text_h.max(av) };
+    let rows = s.tiles.len().div_ceil(2) as f32;
+    let tiles_h = if rows > 0.0 { rows * (TILE + 8.0) * k + 8.0 * k } else { 0.0 };
+    let signs: Vec<(&Social, Option<&Service>)> = if bio.shows(Section::Socials) { bio.socials.iter().filter(|x| leads_to(x).is_some() || !x.label.trim().is_empty()).map(|x| (x, service(&x.kind))).collect() } else { Vec::new() };
+    let (sign, gap) = (24.0 * k, 12.0 * k);
+    let in_row = (((inner + gap) / (sign + gap)) as usize).max(1);
+    let signs_h = signs.len().div_ceil(in_row) as f32 * (sign + gap) + if signs.is_empty() { 0.0 } else { 6.0 * k };
+    let place = Some(bio.place.trim()).filter(|p| !p.is_empty());
+    let status = Some(bio.status.trim()).filter(|p| !p.is_empty());
+    let foot_h = if place.is_some() || status.is_some() { 22.0 * k } else { 0.0 };
+    let card_h = head_top + head_h + 12.0 * k + tiles_h + signs_h + foot_h + pad * 0.6;
+    let has_song = !bio.song.trim().is_empty() || !bio.music.trim().is_empty();
+    let all = over + card_h + if has_song { (10.0 + SONG) * k } else { 0.0 };
+    if !draw {
+        return (all, None);
+    }
+
+    // ---- the card
+    let card = Rect::from_min_size(pos2(left, area.top() + over), vec2(w, card_h));
+    let p = ui.painter().clone();
+    panel(ui, card, bio, k, s.frost);
+    if banner {
+        let r = bio.round * k;
+        media(ui, card.with_max_y(card.top() + (head_top + av * 0.55).min(card_h)), Rounding { nw: r, ne: r, sw: 0.0, se: 0.0 }, &bio.banner, bio.banner_at, true);
+    }
+    p.rect_stroke(card, bio.round * k, Stroke::new(1.0 + 1.2 * k * bio.edge / 100.0, accent.gamma_multiply(bio.edge / 100.0)));
+
+    // The picture, and the frame around it.
+    let face = Rect::from_center_size(if middle { pos2(card.center().x, card.top()) } else { pos2(card.left() + pad + av / 2.0, card.top() + head_top + av / 2.0) }, Vec2::splat(av));
+    if !media(ui, face, Rounding::same(av / 2.0), &bio.avatar, bio.avatar_at, false) {
+        crate::ui::paint_avatar(ui, face, s.me.map(|u| u.avatar_or_default(160)), &s.name);
+    }
+    if !bio.decoration.is_empty() {
+        let with = User { avatar_decoration_data: Some(AvatarDecoration { asset: bio.decoration.clone(), sku_id: None }), ..User::default() };
+        if let Some(uri) = crate::ui::decoration_uri(&with, true) {
+            quiet(ui, face.expand(av * 0.1), uri, Color32::WHITE);
+        }
+    }
+
+    // The name in Discord's own name styles, the badges beside or under it.
+    let styled = User { display_name_styles: Some(DisplayNameStyle { font_id: bio.font, effect_id: bio.name_effect, colors: name_colors(bio) }), ..User::default() };
+    let mut y = card.top() + head_top + if middle { 0.0 } else { ((av - text_h) / 2.0).max(0.0) };
+    let text_x = if middle { card.center().x } else { face.right() + 14.0 * k };
+    let align = if middle { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER };
+    if bio.name_effect == 6 {
+        // A wide halo under Discord's own, which is made for small names.
+        let g = p.layout_no_wrap(s.name.clone(), crate::ui::name_font(&styled, bold_font(21.0 * k)), accent);
+        let at = align.anchor_size(pos2(text_x, y + name_h / 2.0), g.size()).min;
+        for i in 0..24 {
+            let off = egui::Vec2::angled(i as f32 * 0.785) * (2.0 + (i / 8) as f32 * 2.2) * k;
+            p.galley_with_override_text_color(at + off, g.clone(), accent.gamma_multiply(0.07 - (i / 8) as f32 * 0.018));
+        }
+    }
+    let named = crate::ui::paint_styled_name(&p, pos2(text_x, y + name_h / 2.0), align, &s.name, bold_font(21.0 * k), &styled, Color32::WHITE);
+    let pill = |p: &egui::Painter, ui: &Ui, from: Pos2, room: f32, centred: bool| {
+        let (one, space) = (15.0 * k, 5.0 * k);
+        let count = s.badges.len() + s.custom.len();
+        let fit = (((room - 14.0 * k) / (one + space)) as usize).max(1);
+        // (No room for all: how many more there are, in the last one's place.)
+        let shown = if count > fit { fit.saturating_sub(1) } else { count };
+        let cells = shown + usize::from(count > shown);
+        let width = cells as f32 * (one + space) - space + 14.0 * k;
+        let at = Rect::from_min_size(pos2(if centred { from.x - width / 2.0 } else { from.x }, from.y - badge_h / 2.0), vec2(width, badge_h));
+        plain(ui, at, badge_h / 2.0, white(40));
+        let cell = |i: usize| Rect::from_center_size(pos2(at.left() + 7.0 * k + one / 2.0 + i as f32 * (one + space), at.center().y), Vec2::splat(one));
+        for i in 0..shown {
+            match s.badges.get(i) {
+                Some(icon) => _ = quiet(ui, cell(i), badge(ui, icon, one), Color32::WHITE),
+                None => super::control::paint_custom_badge(ui, cell(i), s.custom[i - s.badges.len()]),
+            }
+        }
+        if count > shown {
+            p.text(cell(shown).center(), Align2::CENTER_CENTER, format!("+{}", count - shown), medium(10.0 * k), Color32::WHITE);
+        }
+    };
+    if any_badge && !middle {
+        let from = named.right() + 10.0 * k;
+        pill(&p, ui, pos2(from, y + name_h / 2.0), card.right() - pad - from, false);
+    }
+    y += name_h;
+    if any_badge && middle {
+        pill(&p, ui, pos2(text_x, y + badge_h / 2.0 + 2.0 * k), inner, true);
+        y += badge_h + 6.0 * k;
+    }
+    if !username.is_empty() {
+        p.text(pos2(text_x, y + user_h / 2.0), align, format!("@{username}"), FontId::proportional(12.5 * k), white(150));
+        y += user_h;
+    }
+    if let Some(a) = about {
+        let typed = if bio.typing && crate::ui::may_animate() { typed_so_far(ui, a) } else { a.to_owned() };
+        let g = p.layout_job(wrapped(&typed));
+        p.galley(pos2(text_x, y + 2.0 * k), g, Color32::WHITE);
+    }
+
+    // The small boxes, two in a row (one alone takes all of it).
+    let mut y = card.top() + head_top + head_h + 12.0 * k;
+    for (i, t) in s.tiles.iter().enumerate() {
+        let alone = i + 1 == s.tiles.len() && i % 2 == 0;
+        let wide = if alone { inner } else { (inner - 8.0 * k) / 2.0 };
+        let r = Rect::from_min_size(pos2(card.left() + pad + (i % 2) as f32 * (wide + 8.0 * k), y + (i / 2) as f32 * (TILE + 8.0) * k), vec2(wide, TILE * k));
+        if tile_ui(ui, r, t, bio, k, i) && t.url.starts_with("http") {
+            act = Some(Act::Open(t.url.clone()));
+        }
+    }
+    y += tiles_h;
+
+    // The services, as white signs that shine.
+    for (i, (social, of)) in signs.iter().enumerate() {
+        let row = i / in_row;
+        let here = signs.len().saturating_sub(row * in_row).min(in_row);
+        let start = card.center().x - (here as f32 * (sign + gap) - gap) / 2.0;
+        let r = Rect::from_min_size(pos2(start + (i % in_row) as f32 * (sign + gap), y + row as f32 * (sign + gap)), Vec2::splat(sign));
+        let hit = ui.interact(r.expand(gap / 2.0), Id::new(("bio_social", i, k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let r = if hit.hovered() { r.expand(2.0 * k) } else { r };
+        match of {
+            Some(of) => {
+                let uri = self::sign(ui, of, 28.0 * k);
+                for g in [3.0, 1.6] {
+                    egui::Image::new(uri.clone()).tint(accent.gamma_multiply(0.14)).paint_at(ui, r.expand(g * k));
+                }
+                egui::Image::new(uri).tint(accent).paint_at(ui, r);
+            }
+            None => drop(p.text(r.center(), Align2::CENTER_CENTER, icon::LINK, icon_font(sign * 0.8), accent)),
+        }
+        let name = if social.label.trim().is_empty() { of.map_or_else(|| social.url.clone(), |o| o.name.clone()) } else { social.label.clone() };
+        if hit.on_hover_text(name).clicked() {
+            act = leads_to(social).map(Act::Open).or(act);
+        }
+    }
+    y += signs_h;
+    if foot_h > 0.0 {
+        let mut x = card.left() + pad;
+        for (glyph, text) in [(icon::PIN, place), (icon::EMOJI, status)] {
+            let Some(text) = text else { continue };
+            let r = p.text(pos2(x, y + foot_h / 2.0), Align2::LEFT_CENTER, glyph, icon_font(12.0 * k), white(200));
+            let g = line(ui, text, FontId::proportional(12.0 * k), white(200), inner / 2.0 - 26.0 * k);
+            p.galley(pos2(r.right() + 5.0 * k, y + (foot_h - g.size().y) / 2.0), g.clone(), Color32::WHITE);
+            x = r.right() + g.size().x + 20.0 * k;
+        }
+    }
+    if has_song {
+        let r = Rect::from_min_size(pos2(left, card.bottom() + 10.0 * k), vec2(w, SONG * k));
+        act = song_ui(ui, r, s, k).or(act);
+    }
+    (all, act)
+}
+
+/// The two colours a name is drawn in.
+fn name_colors(bio: &Bio) -> Vec<u32> {
+    let of = |[r, g, b]: Rgb| u32::from_be_bytes([0, r, g, b]);
+    // (A glow is of one colour; the others run into a darker one.)
+    let second = if bio.name_effect == 6 { bio.accent } else { bio.accent.map(|c| (u16::from(c) * 3 / 5) as u8) };
+    vec![of(bio.accent), of(second)]
+}
+
+/// As much of `text` as is typed by now: written, left standing, taken back.
+fn typed_so_far(ui: &Ui, text: &str) -> String {
+    let all = text.chars().count();
+    let (write, stand, back) = (all as f64 * 0.07, 3.0, all as f64 * 0.03);
+    let time = ui.input(|i| i.time);
+    let t = time % (write + stand + back + 0.6);
+    let n = if t < write { t / 0.07 } else if t < write + stand { all as f64 } else { all as f64 - (t - write - stand) / 0.03 };
+    ui.ctx().request_repaint_after(Duration::from_millis(40));
+    let caret = if time % 1.0 < 0.5 { "|" } else { "" };
+    text.chars().take(n.max(0.0) as usize).chain(caret.chars()).collect()
+}
+
+/// A small box. True when pressed.
+fn tile_ui(ui: &mut Ui, r: Rect, t: &Tile, bio: &Bio, k: f32, i: usize) -> bool {
+    let leads = t.url.starts_with("http");
+    let hit = ui.interact(r, Id::new(("bio_tile", i, k.to_bits())), if leads { Sense::click() } else { Sense::hover() });
+    let p = ui.painter();
+    let round = (bio.round * 0.7).min(TILE / 2.0) * k;
+    plain(ui, r, round, white(if leads && hit.hovered() { 48 } else { 26 }));
+    p.rect_stroke(r, round, Stroke::new(1.0_f32, white(34)));
+    let pic = Rect::from_center_size(pos2(r.left() + r.height() / 2.0, r.center().y), Vec2::splat(r.height() - 16.0 * k));
+    let circle = t.status.is_some() || t.clock;
+    let rounding = Rounding::same(if circle { pic.width() / 2.0 } else { 8.0 * k });
+    if t.clock {
+        clock_face(ui, pic);
+    } else if !media(ui, pic, rounding, &t.image, Bio::MIDDLE, false) {
+        plain(ui, pic, rounding.nw, white(36));
+        // (A link's sign may be an emoji; without either, its first letter.)
+        let short = Some(t.image.trim()).filter(|i| !i.is_empty() && i.chars().count() <= 8);
+        let emoji = short.and_then(|e| crate::ui::emoji_image(None, Some(e), false));
+        if !emoji.is_some_and(|uri| quiet(ui, pic.shrink(8.0 * k), uri, Color32::WHITE)) {
+            let first = || t.title.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+            p.text(pic.center(), Align2::CENTER_CENTER, first(), bold_font(17.0 * k), Color32::WHITE);
+        }
+    }
+    if let Some(status) = &t.status {
+        crate::ui::paint_status_dot(ui, pic.right_bottom() - Vec2::splat(6.0 * k), 5.0 * k, status, Color32::from_rgb(22, 22, 26));
+    }
+    let mut right = r.right() - 10.0 * k;
+    if !t.more.is_empty() {
+        let at = Rect::from_center_size(pos2(right - pic.width() * 0.45, r.center().y), pic.size() * 0.9);
+        if media(ui, at, Rounding::same(7.0 * k), &t.more, Bio::MIDDLE, false) {
+            right = at.left() - 6.0 * k;
+        }
+    }
+    let x = pic.right() + 10.0 * k;
+    let title = line(ui, &t.title, bold_font(13.5 * k), Color32::WHITE, right - x);
+    let sub = line(ui, &t.sub, FontId::proportional(11.5 * k), white(185), right - x);
+    let h = title.size().y + if t.sub.is_empty() { 0.0 } else { sub.size().y + 1.0 };
+    let top = r.center().y - h / 2.0;
+    p.galley(pos2(x, top), title.clone(), Color32::WHITE);
+    if !t.sub.is_empty() {
+        p.galley(pos2(x, top + title.size().y + 1.0), sub, Color32::WHITE);
+    }
+    leads && hit.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// A clock with hands, as it is here.
+fn clock_face(ui: &Ui, r: Rect) {
+    use chrono::Timelike;
+    let (p, c, half) = (ui.painter(), r.center(), r.width() / 2.0);
+    let now = chrono::Local::now();
+    plain(ui, r, half, Color32::from_rgb(16, 16, 18));
+    p.circle_stroke(c, half, Stroke::new(1.0_f32, white(50)));
+    let hand = |turn: f32, long: f32| c + egui::Vec2::angled(turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2) * half * long;
+    for i in 0..12 {
+        let turn = i as f32 / 12.0;
+        p.line_segment([hand(turn, 0.82), hand(turn, 0.92)], Stroke::new(1.0_f32, white(130)));
+    }
+    let (h, m, s) = (now.hour() as f32, now.minute() as f32, now.second() as f32);
+    p.line_segment([c, hand((h % 12.0 + m / 60.0) / 12.0, 0.5)], Stroke::new(2.0_f32, Color32::WHITE));
+    p.line_segment([c, hand((m + s / 60.0) / 60.0, 0.74)], Stroke::new(1.5_f32, Color32::WHITE));
+    p.line_segment([c, hand(s / 60.0, 0.8)], Stroke::new(1.0_f32, Color32::from_rgb(235, 70, 70)));
+    ui.ctx().request_repaint_after(Duration::from_secs(1));
+}
+
+/// Whether `url` is a song RustCord plays itself, rather than a page it is on.
+fn playable(url: &str) -> bool {
+    SONGS.contains(&ending(url).as_str()) && (url.starts_with("https://") || url.starts_with(SCHEME))
+}
+
+/// The music player under the card.
+fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
+    let bio = s.bio;
+    let accent = rgb(bio.accent);
+    let p = ui.painter().clone();
+    panel(ui, r, bio, k, s.frost);
+    p.rect_stroke(r, bio.round * k, Stroke::new(1.0 + 1.2 * k * bio.edge / 100.0, accent.gamma_multiply(bio.edge / 100.0)));
+    let pic = Rect::from_min_size(r.min + Vec2::splat(10.0 * k), Vec2::splat(r.height() - 20.0 * k));
+    if !media(ui, pic, Rounding::same(8.0 * k), &bio.cover, Bio::MIDDLE, false) {
+        plain(ui, pic, 8.0 * k, white(36));
+        p.text(pic.center(), Align2::CENTER_CENTER, "\u{266a}", FontId::proportional(20.0 * k), Color32::WHITE);
+    }
+    let url = bio.music.trim();
+    let own = playable(url);
+    let button = Rect::from_center_size(pos2(pic.right() + 26.0 * k, r.center().y), Vec2::splat(28.0 * k));
+    let mut act = None;
+    if own || url.starts_with("http") {
+        let hit = ui.interact(button, Id::new(("bio_play", k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        plain(ui, button, button.width() / 2.0, if hit.hovered() { Color32::WHITE } else { white(225) });
+        // (A page isn't played here: an arrow out, not a play button.)
+        let glyph = if !own { icon::LINK } else if s.song.playing { icon::PAUSE } else { icon::PLAY };
+        p.text(button.center(), Align2::CENTER_CENTER, glyph, icon_font(14.0 * k), Color32::from_rgb(16, 16, 18));
+        let hint = if !own { "Opens in your browser" } else if s.song.playing { "Pause" } else { "Play" };
+        if hit.on_hover_text(tr(hint)).clicked() {
+            act = Some(if own { Act::Song } else { Act::Open(url.to_owned()) });
+        }
+    }
+    let x = button.right() + 12.0 * k;
+    let room = r.right() - 14.0 * k - x;
+    let title = if bio.song.trim().is_empty() { tr("Music") } else { bio.song.trim() };
+    let title = line(ui, title, bold_font(13.5 * k), Color32::WHITE, room);
+    let artist = line(ui, bio.artist.trim(), FontId::proportional(11.5 * k), white(170), room - title.size().x - 10.0 * k);
+    let top = r.top() + if own { 13.0 * k } else { (r.height() - title.size().y) / 2.0 };
+    p.galley(pos2(x, top), title.clone(), Color32::WHITE);
+    p.galley(pos2(x + title.size().x + 8.0 * k, top + title.size().y - artist.size().y - 1.0), artist, Color32::WHITE);
+    if own {
+        // Where it is, for real, and to go elsewhere in it.
+        let (at, long) = (s.song.position, s.song.duration);
+        let y = r.bottom() - 19.0 * k;
+        let small = |x: f32, align: Align2, d: Option<Duration>| p.text(pos2(x, y), align, d.map_or("-:--".into(), crate::audio::fmt_time), FontId::proportional(10.5 * k), white(170));
+        let a = small(x, Align2::LEFT_CENTER, Some(at));
+        let b = small(r.right() - 14.0 * k, Align2::RIGHT_CENTER, long);
+        let bar = Rect::from_min_max(pos2(a.left() + 32.0 * k, y - 2.0 * k), pos2(b.left() - 8.0 * k, y + 2.0 * k));
+        let done = long.filter(|l| !l.is_zero()).map_or(0.0, |l| (at.as_secs_f32() / l.as_secs_f32()).min(1.0));
+        p.rect_filled(bar, 2.0 * k, white(50));
+        let upto = bar.with_max_x(bar.left() + bar.width() * done);
+        p.rect_filled(upto, 2.0 * k, accent);
+        p.circle_filled(upto.right_center(), 4.0 * k, Color32::WHITE);
+        let hit = ui.interact(bar.expand2(vec2(0.0, 6.0)), Id::new(("bio_seek", k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        if let Some(to) = hit.interact_pointer_pos().filter(|_| hit.clicked() && long.is_some()) {
+            act = Some(Act::Seek((to.x - bar.left()) / bar.width()));
+        }
+        if s.song.playing {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+    }
+    act
+}
+
+impl RustCord {
+    fn glass_bio_draw(&mut self, ui: &mut Ui, rect: Rect, most: f32, frost: bool) {
+        let me = self.store.me.as_ref();
+        let look = &self.glass.look;
+        let s = Shown { frost, ..shown(&look.bio, me, &look.profile.custom, &self.store, &self.audio) };
+        let before = ui.clip_rect();
+        ui.set_clip_rect(before.intersect(rect));
+        let act = profile(ui, rect, &s, most);
+        ui.set_clip_rect(before);
+        match act {
+            Some(Act::Open(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+            Some(Act::Song) => self.glass_bio_song(),
+            Some(Act::Seek(to)) => {
+                let url = self.glass.look.bio.music.trim().to_owned();
+                self.audio.seek(&url, to);
+            }
+            None => {}
+        }
+    }
+
+    /// Plays the profile's song, or pauses it.
+    fn glass_bio_song(&mut self) {
+        let url = self.glass.look.bio.music.trim().to_owned();
+        // (One of this computer's isn't to be downloaded.)
+        if let Some(file) = person_look::file_of(&url).filter(|_| !self.audio.cache.contains_key(&url)) {
+            match std::fs::read(file) {
+                Ok(bytes) => self.audio.remember(url.clone(), bytes.into()),
+                Err(e) => return self.toast(e.to_string(), true),
+            }
+        }
+        self.audio_toggle(&url);
+    }
+
+    /// The profile above the page that makes it.
+    pub(super) fn glass_bio_stage(&mut self, ui: &mut Ui, t: &Theme) {
+        let jobs = self.glass.bio.look_behind(&mut self.glass.look.bio, ui.ctx());
+        self.studio_send(jobs);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 306.0), Sense::hover());
+        behind(ui, rect, Rounding::same(12.0), &self.glass.look.bio);
+        self.glass_bio_draw(ui, rect, 1.0, false);
+        ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0_f32, white(28)));
+        let corner = Rect::from_min_size(rect.right_top() + vec2(-122.0, 8.0), vec2(114.0, 32.0));
+        // (A child of its own: what follows goes on under the profile.)
+        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        if Button::secondary("Full screen").size(Size::Sm).show(&mut over, t).clicked() {
+            self.glass.bio.full = true;
+        }
+        ui.add_space(8.0);
+        if let Some(page) = choice(ui, t, &PAGES, self.glass.bio.page) {
+            let desk = &mut self.glass.bio;
+            (desk.page, desk.gallery) = (page, None);
+            desk.find.clear();
+        }
+        ui.add_space(6.0);
+    }
+
+    /// The profile over the whole window, as a page of its own.
+    pub(super) fn glass_bio_full(&mut self, ctx: &egui::Context) {
+        let screen = ctx.screen_rect();
+        let mut close = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        let t = self.theme.clone();
+        let language = if self.glass.language.is_empty() { crate::i18n::locale().to_owned() } else { self.glass.language.clone() };
+        crate::i18n::within(&language, || {
+            // (The background is a layer of its own: the card's glass blurs it.)
+            egui::Area::new(Id::new("glass_bio_behind")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+                // (Nothing under it is to be pressed.)
+                ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+                behind(ui, screen, Rounding::ZERO, &self.glass.look.bio);
+            });
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, Id::new("glass_bio_behind")));
+            egui::Area::new(Id::new("glass_bio_full")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+                self.glass_bio_draw(ui, screen, 1.6, true);
+                let x = Rect::from_center_size(screen.right_top() + vec2(-34.0, 58.0), vec2(32.0, 32.0));
+                ui.painter().circle_filled(x.center(), 18.0, Color32::from_black_alpha(130));
+                close |= icon_button(&mut ui.new_child(egui::UiBuilder::new().max_rect(x)), &t, icon::CLOSE, Size::Sm, "Close").clicked();
+            });
+        });
+        if close {
+            self.glass.bio.full = false;
+        }
+    }
+
+    /// The Profile Builder's settings, under the profile.
+    pub(super) fn glass_bio_ui(&mut self, ui: &mut Ui, t: &Theme) {
+        let before = self.glass.look.bio.clone();
+        let custom = self.glass.look.profile.custom.clone();
+        let mut asks = Vec::new();
+        let page = self.glass.bio.page;
+        {
+            let super::control::ControlCentre { look, bio: desk, .. } = &mut self.glass;
+            let bio = &mut look.bio;
+            match page {
+                Page::Me => me_page(ui, t, bio),
+                Page::Pictures => {
+                    note(ui, t, "Search here, paste any link (a page's too: the picture in it is found), or take a file of your own. GIFs and MP4 clips move.");
+                    picture_field(ui, t, desk, bio, Slot::Avatar, "Avatar", &mut asks);
+                    place_of(ui, t, &mut bio.avatar_at, !bio.avatar.trim().is_empty(), "avatar");
+                    picture_field(ui, t, desk, bio, Slot::Banner, "Banner", &mut asks);
+                    place_of(ui, t, &mut bio.banner_at, !bio.banner.trim().is_empty(), "banner");
+                    picture_field(ui, t, desk, bio, Slot::Background, "Background", &mut asks);
+                    place_of(ui, t, &mut bio.background_at, !bio.background.trim().is_empty(), "background");
+                }
+                Page::Card => card_page(ui, t, bio),
+                Page::Frame => {}
+                Page::Badges => badges_page(ui, t, bio, custom.is_empty()),
+                Page::Socials => socials_page(ui, t, desk, bio),
+                Page::Games => games_page(ui, t, desk, bio, &mut asks),
+                Page::Links => links_page(ui, t, desk, bio, &mut asks),
+                Page::Music => {
+                    field(ui, t, "Song", &mut bio.song, "Song title", 80);
+                    field(ui, t, "Artist", &mut bio.artist, "Artist", 80);
+                    picture_field(ui, t, desk, bio, Slot::Cover, "Cover", &mut asks);
+                    picture_field(ui, t, desk, bio, Slot::Song, "Song file or link", &mut asks);
+                    note(ui, t, "A sound file (MP3, OGG, WAV, FLAC, M4A) plays right here. A YouTube, Spotify or SoundCloud link opens in your browser.");
+                }
+                Page::Order => order_page(ui, t, bio),
+            }
+        }
+        if page == Page::Frame {
+            self.frame_page(ui, t);
+        }
+        for ask in asks {
+            self.bio_ask(ui.ctx(), ask);
+        }
+        self.bio_file(ui.ctx());
+        if self.glass.look.bio != before {
+            self.glass.changed = true;
+        }
+    }
+
+    fn bio_ask(&mut self, ctx: &egui::Context, ask: Ask) {
+        match ask {
+            Ask::File(slot) => {
+                let used = format!("{}{}", self.glass.look.to_json(), self.glass.saved_presets);
+                self.glass.bio.file = choose_file(ctx, slot == Slot::Song, used).map(|rx| (slot, rx));
+            }
+            Ask::Gifs(words) => self.backend.send(Command::FetchGifs(Some(words).filter(|w| !w.is_empty()))),
+            Ask::Pictures(jobs) => self.studio_send(jobs),
+        }
+    }
+
+    /// A file chosen, once it is here.
+    fn bio_file(&mut self, _ctx: &egui::Context) {
+        let Some(got) = self.glass.bio.file.as_ref().and_then(|(slot, rx)| Some((*slot, rx.try_recv().ok()?))) else { return };
+        self.glass.bio.file = None;
+        match got {
+            (slot, Ok(at)) => {
+                if let Some(v) = slot.of(&mut self.glass.look.bio) {
+                    *v = at;
+                }
+            }
+            (_, Err(e)) => self.toast(trf("Couldn't use this picture: {error}", &[("error", &e)]), true),
+        }
+    }
+
+    /// Discord's avatar decorations: the shop's, gone ones, and those people you
+    /// share servers with wear.
+    fn frame_page(&mut self, ui: &mut Ui, t: &Theme) {
+        if !matches!(self.shop, Some(Ok(_))) && !std::mem::replace(&mut self.glass.asked_shop, true) {
+            self.shop = None;
+            self.backend.send(Command::FetchShop);
+        }
+        let shop = self.shop.as_ref().and_then(|s| s.as_ref().ok());
+        let mut all = super::effects::every_decoration(shop);
+        let mut known: HashSet<String> = all.iter().map(|d| d.1.clone()).collect();
+        for u in self.store.users.values() {
+            if let Some(d) = &u.avatar_decoration_data {
+                if !d.asset.is_empty() && known.insert(d.asset.clone()) {
+                    all.push((String::new(), d.asset.clone()));
+                }
+            }
+        }
+        note(ui, t, &trf("{n} frames: all the shop has now, older ones that are gone, and any that people in your servers wear.", &[("n", &all.len())]));
+        ui.add_space(6.0);
+        let face = self.store.me.as_ref().map(|u| u.avatar_or_default(80));
+        let super::control::ControlCentre { look, bio: desk, .. } = &mut self.glass;
+        let bio = &mut look.bio;
+        ui.horizontal(|ui| {
+            ui.add(TextEdit::singleline(&mut desk.find).hint_text(tr("Search")).desired_width(240.0).char_limit(40).margin(vec2(10.0, 7.0)));
+            if Button::secondary("Take it off").size(Size::Sm).enabled(!bio.decoration.is_empty()).show(ui, t).clicked() {
+                bio.decoration.clear();
+            }
+        });
+        ui.add_space(8.0);
+        let q = desk.find.trim().to_lowercase();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (name, asset) in all.iter().filter(|d| q.is_empty() || d.0.to_lowercase().contains(&q)) {
+                let (r, hit) = ui.allocate_exact_size(vec2(76.0, 76.0), Sense::click());
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let on = bio.decoration == *asset;
+                ui.painter().rect_filled(r, 10.0, if on || hit.hovered() { t.bg_selected } else { t.bg_hover });
+                let round = Rect::from_center_size(r.center(), vec2(50.0, 50.0));
+                if !media(ui, round, Rounding::same(25.0), &bio.avatar, bio.avatar_at, false) {
+                    crate::ui::paint_avatar(ui, round, face.clone(), "?");
+                }
+                let with = User { avatar_decoration_data: Some(AvatarDecoration { asset: asset.clone(), sku_id: None }), ..User::default() };
+                if let Some(uri) = crate::ui::decoration_uri(&with, hit.hovered()) {
+                    quiet(ui, round.expand(5.0), uri, Color32::WHITE);
+                }
+                if on {
+                    ui.painter().rect_stroke(r, 10.0, Stroke::new(2.0_f32, t.accent));
+                }
+                hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
+                let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+                let hit = if name.is_empty() { hit } else { hit.on_hover_text(name) };
+                if hit.clicked() {
+                    bio.decoration = if on { String::new() } else { asset.clone() };
+                }
+            }
+        });
+    }
+}
+
+// ---- the pages -------------------------------------------------------------
+
+/// What a page wants of the rest of RustCord.
+enum Ask {
+    File(Slot),
+    Gifs(String),
+    Pictures(Vec<Job>),
+}
+
+fn hint(text: &str) -> RichText {
+    // (Faint: it isn't something typed.)
+    RichText::new(tr(text)).color(white(70)).italics()
+}
+
+fn field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, says: &str, cap: usize) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr(label)).size(12.5).color(t.header_secondary));
+    ui.add_space(2.0);
+    ui.add(TextEdit::singleline(value).hint_text(hint(says)).char_limit(cap).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY));
+}
+
+fn me_page(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
+    ui.columns(2, |c| {
+        field(&mut c[0], t, "Display name", &mut bio.display, "Your name", 60);
+        field(&mut c[1], t, "Username", &mut bio.username, "name (shown as @name)", 40);
+        field(&mut c[0], t, "Status", &mut bio.status, "e.g. making things", 60);
+        field(&mut c[1], t, "Place", &mut bio.place, "e.g. tokyo", 40);
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr("About")).size(12.5).color(t.header_secondary));
+    ui.add_space(2.0);
+    ui.add(TextEdit::multiline(&mut bio.about).hint_text(hint("A line or two about you")).char_limit(400).desired_rows(2).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY));
+    ui.add_space(4.0);
+    switch(ui, t, "Typed out", "The line about you writes itself, again and again.", &mut bio.typing);
+    subheading(ui, t, "Font of the name");
+    if let Some(font) = font_choice(ui, t, bio) {
+        bio.font = font;
+    }
+    subheading(ui, t, "Effect on the name");
+    if let Some(e) = choice(ui, t, &EFFECTS, bio.name_effect) {
+        bio.name_effect = e;
+    }
+}
+
+/// The fonts, each written in itself.
+fn font_choice(ui: &mut Ui, t: &Theme, bio: &Bio) -> Option<u32> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (id, name) in FONTS {
+            let font = crate::style::dns_family(id).map_or_else(|| bold_font(17.0), |f| FontId::new(17.0, f));
+            let typed = bio.display.trim();
+            let g = line(ui, if typed.is_empty() { name } else { typed }, font, t.header_primary, 150.0);
+            let (r, hit) = ui.allocate_exact_size(vec2(g.size().x.max(40.0) + 24.0, 38.0), Sense::click());
+            let on = bio.font == id;
+            ui.painter().rect(r, 8.0, if on || hit.hovered() { t.bg_selected } else { t.bg_hover }, Stroke::new(if on { 2.0_f32 } else { 0.0 }, t.accent));
+            ui.painter().galley(r.center() - g.size() / 2.0, g, t.header_primary);
+            if hit.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name).clicked() {
+                picked = Some(id);
+            }
+        }
+    });
+    picked
+}
+
+fn card_page(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
+    subheading(ui, t, "Theme");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (name, main, back, solid, edge) in THEMES {
+            if Button::secondary(name).size(Size::Sm).show(ui, t).clicked() {
+                (bio.accent, bio.accent2, bio.solid, bio.edge) = (main, back, solid, edge);
+            }
+        }
+    });
+    ui.add_space(6.0);
+    ui.columns(2, |c| {
+        colour(&mut c[0], t, "Main colour", &mut bio.accent);
+        colour(&mut c[1], t, "Colour behind", &mut bio.accent2);
+    });
+    subheading(ui, t, "Layout");
+    if let Some(l) = choice(ui, t, &[(BioLayout::Side, "Picture at the side"), (BioLayout::Middle, "Picture in the middle")], bio.layout) {
+        bio.layout = l;
+    }
+    subheading(ui, t, "Shape");
+    amounts(ui, t, &mut [("How solid the card is", &mut bio.solid, 100.0, percent), ("Light of its edge", &mut bio.edge, 100.0, percent), ("Corners of the card", &mut bio.round, Bio::ROUND, pixels)]);
+    subheading(ui, t, "Over the background");
+    if let Some(e) = choice(ui, t, &[(BioEffect::None, "Nothing"), (BioEffect::Snow, "Snow"), (BioEffect::Rain, "Rain"), (BioEffect::Stars, "Stars")], bio.effect) {
+        bio.effect = e;
+    }
+    subheading(ui, t, "On the card");
+    switch(ui, t, "My Discord", "Your status, and what you are playing or listening to right now.", &mut bio.discord);
+    switch(ui, t, "Clock", "The time where you are.", &mut bio.clock);
+}
+
+/// Where in its place a picture sits, and how near.
+fn place_of(ui: &mut Ui, t: &Theme, at: &mut [f32; 3], there: bool, id: &str) {
+    if !there {
+        return;
+    }
+    ui.push_id(id, |ui| {
+        let [x, y, near] = at;
+        ui.add_space(4.0);
+        // (Sliders start at nothing: nearness is what is more than all of it.)
+        let mut more = *near - 100.0;
+        amounts(ui, t, &mut [("Left to right", x, 100.0, percent), ("Top to bottom", y, 100.0, percent), ("Nearer", &mut more, Bio::NEAR - 100.0, percent)]);
+        *near = more + 100.0;
+    });
+}
+
+/// A picture's (or song's) link, with the gallery, a file of your own, and what
+/// came of the link.
+fn picture_field(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, slot: Slot, label: &str, asks: &mut Vec<Ask>) {
+    let song = slot == Slot::Song;
+    let Some(value) = slot.of(bio) else { return };
+    if value.starts_with(SCHEME) {
+        ui.add_space(6.0);
+        ui.label(RichText::new(tr(label)).size(12.5).color(t.header_secondary));
+        ui.label(RichText::new(tr("A file of your own")).size(13.5).color(t.text_normal));
+    } else {
+        field(ui, t, label, value, if song { "https://…" } else { "Paste any link to a picture, a GIF or a page with one" }, 1000);
+    }
+    let url = value.trim().to_owned();
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        let open = desk.gallery.as_ref().is_some_and(|g| g.slot == slot);
+        if !song {
+            for (moving, name) in [(false, "Find pictures"), (true, "Find GIFs")] {
+                let here = open && desk.gallery.as_ref().is_some_and(|g| g.moving == moving);
+                let b = if here { Button::primary(name) } else { Button::secondary(name) };
+                if b.size(Size::Sm).show(ui, t).clicked() {
+                    let typed = desk.gallery.take().map(|g| g.typed).unwrap_or_default();
+                    desk.gallery = (!here).then(|| Gallery { slot, moving, typed, asked: None, edited: None, found: Vec::new(), waiting: 0, error: None });
+                }
+            }
+        }
+        if Button::secondary("From my computer").size(Size::Sm).enabled(desk.file.is_none()).show(ui, t).clicked() {
+            asks.push(Ask::File(slot));
+        }
+        if !url.is_empty() && Button::secondary("Remove").size(Size::Sm).show(ui, t).clicked() {
+            value.clear();
+        }
+    });
+    if !song {
+        if let Some((text, bad)) = came_of(ui.ctx(), desk, &url) {
+            ui.add_space(4.0);
+            ui.label(RichText::new(text).size(12.5).color(if bad { t.danger } else { t.text_muted }));
+        }
+    }
+    if let Some(found) = desk.gallery.as_mut().filter(|g| g.slot == slot).and_then(|g| gallery(ui, t, g, asks)) {
+        *value = found;
+    }
+    ui.add_space(6.0);
+}
+
+/// What to say of a picture's link: (text, whether something is wrong).
+fn came_of(ctx: &egui::Context, desk: &Desk, url: &str) -> Option<(String, bool)> {
+    if url.is_empty() {
+        return None;
+    }
+    if !url.starts_with("https://") && !url.starts_with(SCHEME) {
+        return Some((tr("A link starts with https://").to_owned(), true));
+    }
+    let wrong = |e: &str| Some((trf("This link doesn't work: {error}. Save the picture and use “From my computer”.", &[("error", &tr(e))]), true));
+    match desk.links.get(url) {
+        Some(Some(e)) => return wrong(e),
+        None if !direct(url) => return Some((tr("Looking for the picture behind this link…").to_owned(), false)),
+        _ => {}
+    }
+    match ctx.try_load_bytes(url) {
+        Ok(egui::load::BytesPoll::Pending { .. }) => Some((tr("Loading…").to_owned(), false)),
+        Ok(_) if crate::video::failed(&crate::video::effect_key(url, 0.0)) => wrong("it isn't a picture"),
+        Ok(_) => None,
+        Err(egui::load::LoadError::Loading(_)) => wrong("it couldn't be loaded"),
+        Err(_) => None,
+    }
+}
+
+/// Words to begin a search with.
+const WORDS: [&str; 10] = ["Anime", "Dark", "Aesthetic", "Sad", "Cars", "Space", "City", "Nature", "Gaming", "Black and white"];
+
+/// The gallery: a search, and what it found. The picture picked.
+fn gallery(ui: &mut Ui, t: &Theme, g: &mut Gallery, asks: &mut Vec<Ask>) -> Option<String> {
+    let mut picked = None;
+    ui.add_space(6.0);
+    Frame::none().fill(t.bg_hover).rounding(12.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if ui.add(TextEdit::singleline(&mut g.typed).hint_text(hint("Search")).char_limit(60).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY)).changed() {
+            g.edited = Some(Instant::now());
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for w in WORDS {
+                if Button::secondary(w).size(Size::Sm).show(ui, t).clicked() {
+                    g.typed = w.to_lowercase();
+                    g.edited = None;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if let Some(since) = g.edited {
+            if since.elapsed() < Duration::from_millis(400) {
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            } else {
+                g.edited = None;
+            }
+        }
+        // (Pictures need a word; GIFs without one are what is popular now.)
+        let words = Some(g.typed.trim().to_lowercase()).filter(|w| !w.is_empty()).unwrap_or_else(|| if g.moving { String::new() } else { "aesthetic".into() });
+        if g.edited.is_none() && g.asked != Some((g.moving, words.clone())) {
+            g.asked = Some((g.moving, words.clone()));
+            (g.found, g.error) = (Vec::new(), None);
+            if g.moving {
+                g.waiting = 1;
+                asks.push(Ask::Gifs(words));
+            } else {
+                let jobs = search(&words, g.slot.wide());
+                g.waiting = jobs.len();
+                asks.push(Ask::Pictures(jobs));
+            }
+        }
+        if g.found.is_empty() {
+            match &g.error {
+                _ if g.waiting > 0 => note(ui, t, "Searching…"),
+                Some(e) => drop(ui.label(RichText::new(tr(e)).size(12.5).color(t.danger))),
+                None => note(ui, t, "Nothing found. Try another word."),
+            }
+            return;
+        }
+        let size = if g.slot.wide() || g.moving { vec2(154.0, 88.0) } else { vec2(96.0, 96.0) };
+        egui::ScrollArea::vertical().id_salt(("bio_gallery", g.slot, g.moving)).max_height(300.0).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for f in &g.found {
+                    let (r, hit) = ui.allocate_exact_size(size, Sense::click());
+                    if !ui.is_rect_visible(r) {
+                        continue;
+                    }
+                    ui.painter().rect_filled(r, 8.0, white(14));
+                    // (A GIF moves here as it will on the card.)
+                    let shows = if g.moving { &f.full } else { &f.thumb };
+                    if !media(ui, r, Rounding::same(8.0), shows, Bio::MIDDLE, false) && g.moving {
+                        media(ui, r, Rounding::same(8.0), &f.thumb, Bio::MIDDLE, false);
+                    }
+                    if hit.hovered() {
+                        ui.painter().rect_stroke(r, 8.0, Stroke::new(2.0_f32, t.accent));
+                    }
+                    if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        picked = Some(f.full.clone());
+                    }
+                }
+            });
+        });
+    });
+    picked
+}
+
+/// The questions to the picture services: `wide` pictures, or ones for a face.
+fn search(words: &str, wide: bool) -> Vec<Job> {
+    let ask = |from: &str, url: Option<String>| url.map(|url| Job::Ask { tag: format!("{TAG}{from}|{words}"), url, body: Body::None });
+    let wall = ask("wall", studio::wallhaven(words, wide, None, 1));
+    let other = if wide { ask("open", studio::openverse(words, true)) } else { ask("anime", studio::safebooru(&words.replace(' ', "_"), 1)) };
+    wall.into_iter().chain(other).collect()
+}
+
+fn badges_page(ui: &mut Ui, t: &Theme, bio: &mut Bio, no_own: bool) {
+    note(ui, t, "Every badge Discord has or had, as many as you like. Only you see them here; they aren't on your Discord account.");
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if Button::secondary("Wear All").size(Size::Sm).show(ui, t).clicked() {
+            bio.badges = badges::ALL.iter().map(|b| b.id.to_owned()).collect();
+        }
+        if Button::secondary("Remove").size(Size::Sm).enabled(!bio.badges.is_empty()).show(ui, t).clicked() {
+            bio.badges.clear();
+        }
+    });
+    for (kind, title) in badges::Kind::ALL {
+        subheading(ui, t, title);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for b in badges::ALL.iter().filter(|b| b.kind == kind) {
+                let on = bio.badges.contains(b.id);
+                let (r, hit) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::click());
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                ui.painter().rect(r, 10.0, if on || hit.hovered() { t.bg_selected } else { t.bg_hover }, Stroke::new(if on { 2.0_f32 } else { 0.0 }, t.accent));
+                quiet(ui, r.shrink(10.0), badge(ui, b.icon, 26.0), Color32::WHITE);
+                hit.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, tr(b.name)));
+                if hit.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr(b.name)).clicked() && !bio.badges.remove(b.id) {
+                    bio.badges.insert(b.id.to_owned());
+                }
+            }
+        });
+    }
+    ui.add_space(8.0);
+    note(ui, t, if no_own { "Make badges of your own under “Profile and badges”: they show here too." } else { "The badges you made under “Profile and badges” show here too." });
+}
+
+enum Move {
     Up,
     Down,
     Del,
 }
 
 /// Up / down / delete for item `i` of `len`.
-fn tools(ui: &mut Ui, t: &Theme, i: usize, len: usize) -> Option<Act> {
+fn tools(ui: &mut Ui, t: &Theme, i: usize, len: usize) -> Option<Move> {
     let mut act = None;
-    if i > 0 && icon_button(ui, t, icon::CHEVRON, Size::Sm, "Move up").clicked() {
-        act = Some(Act::Up);
-    }
-    if i + 1 < len && icon_button(ui, t, icon::CHEVRON_DOWN, Size::Sm, "Move down").clicked() {
-        act = Some(Act::Down);
-    }
-    if icon_button(ui, t, icon::DELETE, Size::Sm, "Delete").clicked() {
-        act = Some(Act::Del);
-    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if icon_button(ui, t, icon::DELETE, Size::Sm, "Delete").clicked() {
+            act = Some(Move::Del);
+        }
+        if i + 1 < len && icon_button(ui, t, icon::CHEVRON_DOWN, Size::Sm, "Move down").clicked() {
+            act = Some(Move::Down);
+        }
+        if i > 0 && up_button(ui, t) {
+            act = Some(Move::Up);
+        }
+    });
     act
 }
-fn run<T>(list: &mut Vec<T>, i: usize, act: Act) {
+
+/// "Move up". (Discord's icon font has no arrow for it: the one down, drawn over.)
+pub(super) fn up_button(ui: &mut Ui, t: &Theme) -> bool {
+    let r = icon_button(ui, t, "", Size::Sm, "Move up");
+    let (c, line) = (r.rect.center(), Stroke::new(1.6_f32, t.text_normal));
+    ui.painter().add(egui::Shape::line(vec![c + vec2(-4.5, 2.2), c + vec2(0.0, -2.3), c + vec2(4.5, 2.2)], line));
+    r.clicked()
+}
+
+fn run<T>(list: &mut Vec<T>, i: usize, act: Move) {
     match act {
-        Act::Up => list.swap(i, i - 1),
-        Act::Down => list.swap(i, i + 1),
-        Act::Del => drop(list.remove(i)),
+        Move::Up => list.swap(i, i - 1),
+        Move::Down => list.swap(i, i + 1),
+        Move::Del => drop(list.remove(i)),
     }
 }
 
-fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, cap: usize) {
-    ui.add_space(5.0);
-    ui.label(RichText::new(tr(label)).size(12.5).color(ui.visuals().weak_text_color()));
-    ui.add(TextEdit::singleline(value).hint_text(tr(hint)).char_limit(cap).desired_width(f32::INFINITY));
-}
-fn area(ui: &mut Ui, label: &str, value: &mut String, hint: &str) {
-    ui.add_space(5.0);
-    ui.label(RichText::new(tr(label)).size(12.5).color(ui.visuals().weak_text_color()));
-    ui.add(TextEdit::multiline(value).hint_text(tr(hint)).char_limit(600).desired_rows(2).desired_width(f32::INFINITY));
+fn row<R>(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = Frame::none().fill(t.bg_hover).rounding(10.0).inner_margin(Margin::same(10.0)).show(ui, add).inner;
+    ui.add_space(6.0);
+    r
 }
 
-fn card<R>(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::none().fill(t.bg_hover).rounding(10.0).inner_margin(Margin::same(10.0)).show(ui, add).inner
+fn short(ui: &mut Ui, value: &mut String, says: &str, cap: usize, w: f32) {
+    ui.add(TextEdit::singleline(value).hint_text(hint(says)).char_limit(cap).margin(vec2(8.0, 6.0)).desired_width(w));
 }
 
-// shortcut: preset thumbnails are served by picsum.photos (a public host); if it
-// is down the swatch is blank but the field and the site buttons still work.
-// Upgrade: bundle a few thumbnails with the app.
-const BACKDROPS: [&str; 5] =
-    ["https://picsum.photos/seed/glassbg1/600/760?blur=3", "https://picsum.photos/seed/glassbg2/600/760?blur=3", "https://picsum.photos/seed/glassbg3/600/760?blur=3", "https://picsum.photos/seed/glassbg4/600/760?blur=3", "https://picsum.photos/seed/glassbg5/600/760?blur=3"];
-const BANNERS: [&str; 5] =
-    ["https://picsum.photos/seed/glassban1/800/280", "https://picsum.photos/seed/glassban2/800/280", "https://picsum.photos/seed/glassban3/800/280", "https://picsum.photos/seed/glassban4/800/280", "https://picsum.photos/seed/glassban5/800/280"];
-// (label, url) pairs for the "find one online" buttons — nice sites with search,
-// photos and animated GIFs (a GIF link animates right in the card).
-const IMG_SITES: [(&str, &str); 2] = [("Photos", "https://www.pexels.com/search/aesthetic/"), ("GIFs", "https://tenor.com/search/live-wallpaper-gifs")];
-const BAN_SITES: [(&str, &str); 2] = [("Photos", "https://www.pexels.com/search/banner/"), ("GIFs", "https://tenor.com/search/banner-gifs")];
-const AVA_SITES: [(&str, &str); 2] = [("PFPs", "https://pfps.gg/pfps"), ("GIFs", "https://tenor.com/search/anime-pfp-gifs")];
-const MUSIC_SITES: [(&str, &str); 1] = [("Find online", "https://music.youtube.com")];
-
-/// A text field for a picture or song link, with pickable preset thumbnails (if
-/// any) and buttons that open websites to find one (photos and GIFs).
-#[allow(clippy::too_many_arguments)]
-fn image_field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, hint: &str, cap: usize, presets: &[&str], sites: &[(&str, &str)]) {
-    field(ui, label, value, hint, cap);
+fn socials_page(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio) {
+    let (len, mut act) = (bio.socials.len(), None);
+    for (i, s) in bio.socials.iter_mut().enumerate() {
+        row(ui, t, |ui| {
+            ui.horizontal(|ui| {
+                let of = service(&s.kind);
+                let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                match of {
+                    Some(of) => egui::Image::new(sign(ui, of, 24.0)).tint(t.header_primary).paint_at(ui, r),
+                    None => drop(ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::LINK, icon_font(18.0), t.header_primary)),
+                }
+                let named = of.is_some_and(|o| !o.url.is_empty());
+                short(ui, &mut s.url, if named { "Your name there, or a link" } else { "https://…" }, 400, 260.0);
+                short(ui, &mut s.label, "Shown on hover (optional)", 60, 170.0);
+                act = tools(ui, t, i, len).map(|a| (i, a)).or(act.take());
+            });
+            if !s.url.trim().is_empty() && leads_to(s).is_none() {
+                ui.label(RichText::new(tr("That isn't a name or a link.")).size(12.0).color(t.danger));
+            }
+        });
+    }
+    if let Some((i, a)) = act {
+        run(&mut bio.socials, i, a);
+    }
+    if bio.socials.len() >= Bio::MOST {
+        return;
+    }
+    subheading(ui, t, "Add a social");
+    ui.add(TextEdit::singleline(&mut desk.find).hint_text(hint("Search")).desired_width(240.0).char_limit(40).margin(vec2(10.0, 7.0)));
+    ui.add_space(6.0);
+    let q = desk.find.trim().to_lowercase();
+    let mut add = None;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-        for url in presets {
-            let (r, resp) = ui.allocate_exact_size(vec2(46.0, 30.0), Sense::click());
-            egui::Image::new((*url).to_owned()).rounding(6.0).paint_at(ui, r);
-            if value.trim() == *url {
-                ui.painter().rect_stroke(r, 6.0, Stroke::new(2.0, Color32::WHITE));
-            }
-            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                *value = (*url).to_owned();
-            }
-        }
-        for (label, url) in sites {
-            if Button::secondary(label).size(Size::Sm).show(ui, t).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for s in services().iter().filter(|s| s.name.to_lowercase().contains(&q)) {
+            let (r, hit) = ui.allocate_exact_size(vec2(84.0, 62.0), Sense::click());
+            ui.painter().rect_filled(r, 10.0, if hit.hovered() { t.bg_selected } else { t.bg_hover });
+            egui::Image::new(sign(ui, s, 24.0)).tint(t.header_primary).paint_at(ui, Rect::from_center_size(r.center() - vec2(0.0, 9.0), vec2(22.0, 22.0)));
+            ui.painter().text(pos2(r.center().x, r.bottom() - 12.0), Align2::CENTER_CENTER, &s.name, FontId::proportional(11.5), t.text_normal);
+            if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                add = Some(s.id.clone());
             }
         }
-        if !value.trim().is_empty() && Button::secondary("Clear").size(Size::Sm).show(ui, t).clicked() {
-            value.clear();
+        if Button::secondary("Another link").size(Size::Sm).show(ui, t).clicked() {
+            add = Some("custom".into());
+        }
+    });
+    if let Some(kind) = add {
+        bio.socials.push(Social { kind, ..Default::default() });
+        desk.find.clear();
+    }
+}
+
+fn games_page(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &mut Vec<Ask>) {
+    let (len, mut act) = (bio.games.len(), None);
+    for i in 0..len {
+        row(ui, t, |ui| {
+            let g = &mut bio.games[i];
+            ui.horizontal(|ui| {
+                short(ui, &mut g.name, "Game", 60, 200.0);
+                short(ui, &mut g.username, "Your name in it", 60, 200.0);
+                act = tools(ui, t, i, len).map(|a| (i, a)).or(act.take());
+            });
+            ui.horizontal(|ui| {
+                short(ui, &mut g.about, "Rank, level… (optional)", 120, 200.0);
+                short(ui, &mut g.url, "Link (optional)", 400, 200.0);
+            });
+            picture_field(ui, t, desk, bio, Slot::Game(i), "Picture", asks);
+        });
+    }
+    if let Some((i, a)) = act {
+        run(&mut bio.games, i, a);
+        desk.gallery = None;
+    }
+    if bio.games.len() >= Bio::MOST {
+        return;
+    }
+    subheading(ui, t, "Add a game");
+    ui.horizontal(|ui| {
+        short(ui, &mut desk.find, "Search, or type any game", 60, 260.0);
+        let typed = desk.find.trim().to_owned();
+        if Button::primary("Add").size(Size::Sm).enabled(!typed.is_empty()).show(ui, t).clicked() {
+            bio.games.push(Game { name: typed, ..Default::default() });
+            desk.find.clear();
+        }
+    });
+    ui.add_space(6.0);
+    let q = desk.find.trim().to_lowercase();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for name in GAMES.into_iter().filter(|n| n.to_lowercase().contains(&q)) {
+            if !bio.games.iter().any(|g| g.name == name) && Button::secondary(name).size(Size::Sm).show(ui, t).clicked() {
+                bio.games.push(Game { name: name.to_owned(), ..Default::default() });
+                desk.find.clear();
+            }
         }
     });
 }
 
-fn sections_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
+fn links_page(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &mut Vec<Ask>) {
+    subheading(ui, t, "Link cards");
+    let (len, mut act) = (bio.links.len(), None);
+    for (i, l) in bio.links.iter_mut().enumerate() {
+        row(ui, t, |ui| {
+            ui.horizontal(|ui| {
+                short(ui, &mut l.title, "Title", 60, 200.0);
+                short(ui, &mut l.url, "https://…", 400, 220.0);
+                act = tools(ui, t, i, len).map(|a| (i, a)).or(act.take());
+            });
+            ui.horizontal(|ui| {
+                short(ui, &mut l.about, "A short line (optional)", 120, 200.0);
+                short(ui, &mut l.icon, "An emoji or a picture link (optional)", 400, 220.0);
+            });
+        });
+    }
+    if let Some((i, a)) = act {
+        run(&mut bio.links, i, a);
+    }
+    if bio.links.len() < Bio::MOST && Button::primary("Add a link").size(Size::Sm).show(ui, t).clicked() {
+        bio.links.push(LinkCard::default());
+    }
+    subheading(ui, t, "Portfolio");
+    let (len, mut act) = (bio.works.len(), None);
+    for i in 0..len {
+        row(ui, t, |ui| {
+            let w = &mut bio.works[i];
+            ui.horizontal(|ui| {
+                short(ui, &mut w.title, "Project", 60, 200.0);
+                short(ui, &mut w.url, "Link (optional)", 400, 220.0);
+                act = tools(ui, t, i, len).map(|a| (i, a)).or(act.take());
+            });
+            short(ui, &mut w.about, "A short line (optional)", 120, 430.0);
+            picture_field(ui, t, desk, bio, Slot::Work(i), "Picture", asks);
+        });
+    }
+    if let Some((i, a)) = act {
+        run(&mut bio.works, i, a);
+        desk.gallery = None;
+    }
+    if bio.works.len() < Bio::MOST && Button::primary("Add a project").size(Size::Sm).show(ui, t).clicked() {
+        bio.works.push(Work::default());
+    }
+}
+
+fn order_page(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     note(ui, t, "Drag with the arrows to order them; hide one with its cross. Add a hidden one below.");
-    let len = bio.sections.len();
-    let mut act = None;
+    ui.add_space(6.0);
+    let (len, mut act) = (bio.sections.len(), None);
     for (i, s) in bio.sections.iter().enumerate() {
-        let name = Section::ALL.iter().find(|x| x.0 == *s).map_or("", |x| x.1);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr(name)).size(13.5));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(a) = tools(ui, t, i, len) {
-                    act = Some((i, a));
-                }
+        row(ui, t, |ui| {
+            ui.horizontal(|ui| {
+                let name = Section::ALL.iter().find(|x| x.0 == *s).map_or("", |x| x.1);
+                ui.label(RichText::new(tr(name)).size(14.0).color(t.text_normal));
+                act = tools(ui, t, i, len).map(|a| (i, a)).or(act.take());
             });
         });
     }
     if let Some((i, a)) = act {
         run(&mut bio.sections, i, a);
     }
-    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         for (s, name) in Section::ALL {
             if !bio.sections.contains(&s) && Button::secondary(name).size(Size::Sm).show(ui, t).clicked() {
@@ -375,551 +1618,55 @@ fn sections_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     });
 }
 
-fn socials_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
-    let len = bio.socials.len();
-    let mut act = None;
-    for (i, s) in bio.socials.iter_mut().enumerate() {
-        card(ui, t, |ui| {
-            ui.horizontal(|ui| {
-                ComboBox::from_id_salt(("bio_social", i)).selected_text(kind_name(&s.kind)).show_ui(ui, |ui| {
-                    for (id, name, _) in KINDS {
-                        ui.selectable_value(&mut s.kind, id.to_owned(), name);
-                    }
-                    ui.selectable_value(&mut s.kind, "custom".into(), tr("Custom"));
-                });
-                ui.add(TextEdit::singleline(&mut s.label).hint_text(tr("Name")).char_limit(40).desired_width(120.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(a) = tools(ui, t, i, len) {
-                        act = Some((i, a));
-                    }
-                });
-            });
-            ui.add(TextEdit::singleline(&mut s.url).hint_text(tr("https://…")).char_limit(400).desired_width(f32::INFINITY));
-        });
-        ui.add_space(6.0);
-    }
-    if let Some((i, a)) = act {
-        run(&mut bio.socials, i, a);
-    }
-    if bio.socials.len() < Bio::MOST {
-        note(ui, t, "Add a social: pick an app, then type your link.");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-            for (id, name, _) in KINDS {
-                if Button::secondary(name).size(Size::Sm).show(ui, t).clicked() {
-                    bio.socials.push(Social { kind: id.into(), ..Default::default() });
-                }
-            }
-            if Button::secondary("Custom").size(Size::Sm).show(ui, t).clicked() {
-                bio.socials.push(Social { kind: "custom".into(), ..Default::default() });
-            }
-        });
-    }
-}
-
-fn links_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
-    let len = bio.links.len();
-    let mut act = None;
-    for (i, l) in bio.links.iter_mut().enumerate() {
-        card(ui, t, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut l.title).hint_text(tr("Title")).char_limit(60).desired_width(160.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(a) = tools(ui, t, i, len) {
-                        act = Some((i, a));
-                    }
-                });
-            });
-            ui.add(TextEdit::singleline(&mut l.about).hint_text(tr("A short line (optional)")).char_limit(120).desired_width(f32::INFINITY));
-            ui.add(TextEdit::singleline(&mut l.url).hint_text(tr("https://…")).char_limit(400).desired_width(f32::INFINITY));
-            ui.add(TextEdit::singleline(&mut l.icon).hint_text(tr("An emoji or a picture link (optional)")).char_limit(400).desired_width(f32::INFINITY));
-        });
-        ui.add_space(6.0);
-    }
-    if let Some((i, a)) = act {
-        run(&mut bio.links, i, a);
-    }
-    if bio.links.len() < Bio::MOST && Button::primary("Add a link").size(Size::Sm).show(ui, t).clicked() {
-        bio.links.push(LinkCard::default());
-    }
-}
-
-fn games_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
-    let len = bio.games.len();
-    let mut act = None;
-    for (i, g) in bio.games.iter_mut().enumerate() {
-        card(ui, t, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut g.name).hint_text(tr("Game")).char_limit(60).desired_width(140.0));
-                ui.add(TextEdit::singleline(&mut g.username).hint_text(tr("Your name in it")).char_limit(60).desired_width(140.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(a) = tools(ui, t, i, len) {
-                        act = Some((i, a));
-                    }
-                });
-            });
-            ui.add(TextEdit::singleline(&mut g.about).hint_text(tr("A short line (optional)")).char_limit(120).desired_width(f32::INFINITY));
-            ui.add(TextEdit::singleline(&mut g.url).hint_text(tr("Link (optional)")).char_limit(400).desired_width(f32::INFINITY));
-            ui.add(TextEdit::singleline(&mut g.image).hint_text(tr("Picture link (optional)")).char_limit(400).desired_width(f32::INFINITY));
-        });
-        ui.add_space(6.0);
-    }
-    if let Some((i, a)) = act {
-        run(&mut bio.games, i, a);
-    }
-    if bio.games.len() < Bio::MOST {
-        note(ui, t, "Pick a game, or add your own to type its name.");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-            for name in GAMES {
-                if !bio.games.iter().any(|g| g.name == name) && Button::secondary(name).size(Size::Sm).show(ui, t).clicked() {
-                    bio.games.push(Game { name: name.to_owned(), ..Default::default() });
-                }
-            }
-            if Button::primary("Add your own").size(Size::Sm).show(ui, t).clicked() {
-                bio.games.push(Game::default());
-            }
-        });
-    }
-}
-
-/// Popular games offered as quick picks; any other name can be typed in.
-const GAMES: [&str; 12] =
-    ["Roblox", "Minecraft", "Valorant", "Fortnite", "League of Legends", "CS2", "Genshin Impact", "Overwatch 2", "Apex Legends", "Call of Duty", "GTA V", "osu!"];
-
-fn works_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
-    let len = bio.works.len();
-    let mut act = None;
-    for (i, w) in bio.works.iter_mut().enumerate() {
-        card(ui, t, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut w.title).hint_text(tr("Project")).char_limit(60).desired_width(170.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(a) = tools(ui, t, i, len) {
-                        act = Some((i, a));
-                    }
-                });
-            });
-            ui.add(TextEdit::singleline(&mut w.about).hint_text(tr("A short line (optional)")).char_limit(120).desired_width(f32::INFINITY));
-            ui.add(TextEdit::singleline(&mut w.url).hint_text(tr("Link (optional)")).char_limit(400).desired_width(f32::INFINITY));
-            ui.add(TextEdit::singleline(&mut w.image).hint_text(tr("Picture link (optional)")).char_limit(400).desired_width(f32::INFINITY));
-        });
-        ui.add_space(6.0);
-    }
-    if let Some((i, a)) = act {
-        run(&mut bio.works, i, a);
-    }
-    if bio.works.len() < Bio::MOST && Button::primary("Add a project").size(Size::Sm).show(ui, t).clicked() {
-        bio.works.push(Work::default());
-    }
-}
-
-fn edit(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
-    switch(ui, t, "Show my profile builder", "A personal profile page, kept on this device only.", &mut bio.on);
-    subheading(ui, t, "Who you are");
-    field(ui, "Display name", &mut bio.display, "Your name", 60);
-    field(ui, "Username", &mut bio.username, "name (shown as @name)", 40);
-    field(ui, "Status", &mut bio.status, "e.g. making things", 60);
-    area(ui, "About", &mut bio.about, "A line or two about you");
-    image_field(ui, t, "Avatar picture link", &mut bio.avatar, "https://… a direct .png / .jpg / .gif (empty = your Discord avatar)", 400, &[], &AVA_SITES);
-    image_field(ui, t, "Banner picture link", &mut bio.banner, "https://… a picture or a GIF", 400, &BANNERS, &BAN_SITES);
-    image_field(ui, t, "Background picture link", &mut bio.background, "https://… a picture or a GIF (empty = a colour)", 400, &BACKDROPS, &IMG_SITES);
-    subheading(ui, t, "Music");
-    field(ui, "Song", &mut bio.song, "Song title", 80);
-    field(ui, "Artist", &mut bio.artist, "Artist", 80);
-    image_field(ui, t, "Cover picture link", &mut bio.cover, "https://…", 400, &[], &IMG_SITES);
-    image_field(ui, t, "Song link", &mut bio.music, "https://… (opens to play)", 400, &[], &MUSIC_SITES);
-    subheading(ui, t, "Theme");
-    ui.horizontal_wrapped(|ui| {
-        for (name, a, b) in THEMES {
-            if Button::secondary(name).size(Size::Sm).show(ui, t).clicked() {
-                bio.accent = a;
-                bio.accent2 = b;
-            }
-        }
-    });
-    ui.add_space(4.0);
-    colour(ui, t, "Main colour", &mut bio.accent);
-    colour(ui, t, "Colour behind", &mut bio.accent2);
-    subheading(ui, t, "Sections");
-    sections_editor(ui, t, bio);
-    subheading(ui, t, "Socials");
-    socials_editor(ui, t, bio);
-    subheading(ui, t, "Link cards");
-    links_editor(ui, t, bio);
-    subheading(ui, t, "Games");
-    games_editor(ui, t, bio);
-    subheading(ui, t, "Portfolio");
-    works_editor(ui, t, bio);
-    subheading(ui, t, "Start over");
-    if Button::secondary("Reset the whole profile").size(Size::Sm).show(ui, t).clicked() {
-        *bio = Bio { on: true, ..Bio::default() };
-    }
-}
-
-/// The display name with a soft accent glow, like the website's.
-fn glow_name(ui: &mut Ui, name: &str, accent: Color32) {
-    let font = bold_font(22.0);
-    let size = ui.painter().layout_no_wrap(name.to_owned(), font.clone(), Color32::WHITE).size();
-    let (rect, _) = ui.allocate_exact_size(size + vec2(8.0, 6.0), Sense::hover());
-    let c = rect.center();
-    let glow = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 85);
-    for d in [vec2(1.6, 0.0), vec2(-1.6, 0.0), vec2(0.0, 1.6), vec2(0.0, -1.6)] {
-        ui.painter().text(c + d, Align2::CENTER_CENTER, name, font.clone(), glow);
-    }
-    ui.painter().text(c, Align2::CENTER_CENTER, name, font.clone(), Color32::WHITE);
-}
-
-/// A chip: a colour with an emoji or a picture.
-fn chip(ui: &Ui, rect: Rect, colour: Color32, icon: &str) {
-    ui.painter().rect_filled(rect, 6.0, colour);
-    let icon = icon.trim();
-    if icon.starts_with("http") {
-        crate::ui::paint_contained(ui, rect.shrink(3.0), egui::Image::new(icon.to_owned()));
-    } else if !icon.is_empty() {
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(15.0), Color32::WHITE);
-    }
-}
-
-/// The profile as it will look, drawn here in RustCord: a full-bleed background
-/// with a frosted glass card over it, like the website.
-fn preview(ui: &mut Ui, t: &Theme, bio: &Bio, me: Option<&discord::model::User>, badges: &[model::CustomBadge]) {
-    let accent = rgb(bio.accent);
-    let name = if !bio.display.trim().is_empty() {
-        bio.display.trim().to_owned()
-    } else if !bio.username.trim().is_empty() {
-        bio.username.trim().to_owned()
-    } else {
-        me.map(|u| crate::streamer::name(u).into_owned()).unwrap_or_else(|| tr("Your name").to_owned())
-    };
-    // The page background, filling the pane behind the card.
-    let full = ui.available_rect_before_wrap();
-    if bio.background.trim().starts_with("http") {
-        egui::Image::new(bio.background.trim().to_owned()).paint_at(ui, full);
-        ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(130));
-    } else {
-        ui.painter().rect_filled(full, 0.0, rgb(bio.accent2));
-        let glow = Rect::from_min_size(full.min, vec2(full.width(), full.height() * 0.55));
-        ui.painter().rect_filled(glow, 0.0, accent.gamma_multiply(0.16));
-    }
-    ui.add_space(16.0);
-    ui.vertical_centered(|ui| {
-        let w = ui.available_width().min(380.0);
-        Frame::none().fill(Color32::from_rgba_unmultiplied(16, 13, 26, 234)).rounding(22.0).stroke(Stroke::new(1.0, Color32::from_white_alpha(30))).show(ui, |ui| {
-            ui.set_width(w);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            // Banner.
-            let (banner, _) = ui.allocate_exact_size(vec2(w, 110.0), Sense::hover());
-            let tl = Rounding { nw: 22.0, ne: 22.0, sw: 0.0, se: 0.0 };
-            if bio.banner.trim().starts_with("http") {
-                egui::Image::new(bio.banner.trim().to_owned()).rounding(tl).paint_at(ui, banner);
-            } else {
-                ui.painter().rect_filled(banner, tl, accent.gamma_multiply(0.9));
-                ui.painter().rect_filled(banner, tl, Color32::from_black_alpha(40));
-            }
-            // Avatar over the banner's foot.
-            let av = Rect::from_center_size(pos2(banner.center().x, banner.bottom()), vec2(86.0, 86.0));
-            ui.painter().circle_filled(av.center(), 45.0, Color32::from_rgb(16, 13, 26));
-            let url = (bio.avatar.trim().starts_with("http")).then(|| bio.avatar.trim().to_owned()).or_else(|| me.map(|u| u.avatar_or_default(128)));
-            crate::ui::paint_avatar_round(ui, av, 41.0, url, &name);
-            ui.painter().circle_stroke(av.center(), 43.0, Stroke::new(2.0, accent));
-            ui.add_space(48.0);
-            ui.vertical_centered(|ui| {
-                glow_name(ui, &name, accent);
-                if !bio.username.trim().is_empty() {
-                    ui.label(RichText::new(format!("@{}", bio.username.trim())).size(14.0).color(accent.lerp_to_gamma(Color32::WHITE, 0.3)));
-                }
-                if !bio.status.trim().is_empty() {
-                    ui.add_space(6.0);
-                    Frame::none().fill(Color32::from_white_alpha(14)).rounding(999.0).inner_margin(Margin::symmetric(11.0, 4.0)).show(ui, |ui| {
-                        ui.label(RichText::new(format!("\u{25cf} {}", bio.status.trim())).size(12.5).color(Color32::from_rgb(207, 200, 230)));
-                    });
-                }
-                ui.add_space(10.0);
-                for s in &bio.sections {
-                    preview_section(ui, t, bio, me, badges, accent, *s);
-                }
-                if !bio.song.trim().is_empty() || bio.music.trim().starts_with("http") {
-                    preview_music(ui, bio, accent);
-                }
-                ui.add_space(14.0);
-            });
-        });
-    });
-    ui.add_space(16.0);
-}
-
-/// A small music player at the foot of the card, like the website's.
-fn preview_music(ui: &mut Ui, bio: &Bio, accent: Color32) {
-    let r = Frame::none().fill(Color32::from_white_alpha(14)).rounding(14.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
-        ui.set_width(ui.available_width() - 32.0);
-        ui.horizontal(|ui| {
-            let (thumb, _) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::hover());
-            if bio.cover.trim().starts_with("http") {
-                egui::Image::new(bio.cover.trim().to_owned()).rounding(9.0).paint_at(ui, thumb);
-            } else {
-                ui.painter().rect_filled(thumb, 9.0, accent.gamma_multiply(0.8));
-            }
-            ui.painter().circle_filled(thumb.center(), 13.0, Color32::from_black_alpha(140));
-            ui.painter().text(thumb.center(), Align2::CENTER_CENTER, "\u{25b6}", FontId::proportional(14.0), Color32::WHITE);
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                let song = if bio.song.trim().is_empty() { tr("Music").to_owned() } else { bio.song.trim().to_owned() };
-                ui.label(RichText::new(song).size(14.0).color(Color32::WHITE).strong());
-                if !bio.artist.trim().is_empty() {
-                    ui.label(RichText::new(bio.artist.trim()).size(12.0).color(Color32::from_rgb(167, 159, 196)));
-                }
-                ui.add_space(4.0);
-                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(190.0), 4.0), Sense::hover());
-                ui.painter().rect_filled(bar, 2.0, Color32::from_white_alpha(32));
-                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * 0.35, 4.0)), 2.0, accent);
-            });
-        });
-    });
-    if r.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() && bio.music.trim().starts_with("http") {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(bio.music.trim()));
-    }
-    ui.add_space(8.0);
-}
-
-fn preview_section(ui: &mut Ui, _t: &Theme, bio: &Bio, _me: Option<&discord::model::User>, badges: &[model::CustomBadge], accent: Color32, s: Section) {
-    let pad = |ui: &mut Ui| ui.set_width(ui.available_width() - 32.0);
-    match s {
-        Section::About if !bio.about.trim().is_empty() => {
-            ui.horizontal_wrapped(|ui| {
-                pad(ui);
-                ui.label(RichText::new(bio.about.trim()).size(14.5).color(Color32::from_rgb(199, 193, 220)));
-            });
-            ui.add_space(10.0);
-        }
-        Section::Badges => {
-            let on: Vec<&model::CustomBadge> = badges.iter().filter(|b| b.on && (!b.name.trim().is_empty() || !b.icon.trim().is_empty())).collect();
-            if !on.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    pad(ui);
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    for b in on {
-                        Frame::none().fill(rgb(b.color)).rounding(999.0).inner_margin(Margin::symmetric(10.0, 5.0)).show(ui, |ui| {
-                            let (c, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
-                            chip(ui, c, rgb(b.color), &b.icon);
-                            ui.add(egui::Label::new(RichText::new(b.name.trim()).size(12.5).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend));
-                        });
-                    }
-                });
-                ui.add_space(10.0);
-            }
-        }
-        Section::Socials if bio.socials.iter().any(|s| !s.url.trim().is_empty()) => {
-            ui.horizontal_wrapped(|ui| {
-                pad(ui);
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for s in bio.socials.iter().filter(|s| !s.url.trim().is_empty()) {
-                    let label = if s.label.trim().is_empty() { kind_name(&s.kind) } else { s.label.trim().to_owned() };
-                    let r = Frame::none().fill(kind_colour(&s.kind)).rounding(12.0).inner_margin(Margin::symmetric(13.0, 8.0)).show(ui, |ui| {
-                        ui.add(egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend));
-                    });
-                    if r.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(s.url.trim()));
-                    }
-                }
-            });
-            ui.add_space(10.0);
-        }
-        Section::Links if !bio.links.is_empty() => {
-            for l in bio.links.iter().filter(|l| !l.title.trim().is_empty() || !l.url.trim().is_empty()) {
-                let r = Frame::none().fill(Color32::from_white_alpha(12)).rounding(14.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
-                    pad(ui);
-                    ui.horizontal(|ui| {
-                        if !l.icon.trim().is_empty() {
-                            let (c, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                            chip(ui, c, Color32::from_white_alpha(18), &l.icon);
-                        }
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(l.title.trim()).size(14.5).color(Color32::WHITE).strong());
-                            if !l.about.trim().is_empty() {
-                                ui.label(RichText::new(l.about.trim()).size(12.0).color(Color32::from_rgb(167, 159, 196)));
-                            }
-                        });
-                    });
-                });
-                if r.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() && l.url.trim().starts_with("http") {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(l.url.trim()));
-                }
-                ui.add_space(8.0);
-            }
-        }
-        Section::Games if bio.games.iter().any(|g| !g.name.trim().is_empty()) => {
-            preview_heading(ui, accent, "Games");
-            for g in bio.games.iter().filter(|g| !g.name.trim().is_empty()) {
-                preview_item(ui, &g.image, &g.name, &g.username, &g.about, &g.url);
-            }
-        }
-        Section::Portfolio if bio.works.iter().any(|w| !w.title.trim().is_empty()) => {
-            preview_heading(ui, accent, "Portfolio");
-            for w in bio.works.iter().filter(|w| !w.title.trim().is_empty()) {
-                preview_item(ui, &w.image, &w.title, "", &w.about, &w.url);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn preview_heading(ui: &mut Ui, accent: Color32, text: &str) {
-    ui.horizontal(|ui| {
-        ui.set_width(ui.available_width() - 32.0);
-        ui.label(RichText::new(tr(text).to_uppercase()).size(11.5).color(accent.lerp_to_gamma(Color32::WHITE, 0.3)).strong());
-    });
-    ui.add_space(4.0);
-}
-
-fn preview_item(ui: &mut Ui, image: &str, title: &str, sub: &str, about: &str, url: &str) {
-    let r = Frame::none().fill(Color32::from_white_alpha(12)).rounding(14.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
-        ui.set_width(ui.available_width() - 32.0);
-        ui.horizontal(|ui| {
-            let (thumb, _) = ui.allocate_exact_size(vec2(54.0, 54.0), Sense::hover());
-            if image.trim().starts_with("http") {
-                egui::Image::new(image.trim().to_owned()).rounding(10.0).paint_at(ui, thumb);
-            } else {
-                ui.painter().rect_filled(thumb, 10.0, Color32::from_white_alpha(16));
-            }
-            ui.vertical(|ui| {
-                ui.label(RichText::new(title.trim()).size(14.5).color(Color32::WHITE).strong());
-                if !sub.trim().is_empty() {
-                    ui.label(RichText::new(sub.trim()).size(12.0).color(Color32::from_rgb(167, 159, 196)));
-                }
-                if !about.trim().is_empty() {
-                    ui.label(RichText::new(about.trim()).size(12.0).color(Color32::from_rgb(178, 171, 201)));
-                }
-            });
-        });
-    });
-    if r.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() && url.trim().starts_with("http") {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url.trim()));
-    }
-    ui.add_space(8.0);
-}
-
-impl RustCord {
-    /// The Profile Builder page: edit on the left, see it on the right.
-    pub(crate) fn glass_bio_ui(&mut self, ui: &mut Ui, t: &Theme) {
-        let Self { glass, store, .. } = self;
-        let me = store.me.clone();
-        let badges = glass.look.profile.custom.clone();
-        let before = glass.look.bio.clone();
-        let bio = &mut glass.look.bio;
-        note(ui, t, "Your own profile page, built and kept here on your device. No website, no link — only you see it, in this window.");
-        ui.add_space(8.0);
-        ui.columns(2, |cols| {
-            egui::ScrollArea::vertical().id_salt("bio_edit").auto_shrink([false, false]).show(&mut cols[0], |ui| {
-                ui.set_width(ui.available_width() - 10.0);
-                edit(ui, t, bio);
-            });
-            egui::ScrollArea::vertical().id_salt("bio_preview").auto_shrink([false, false]).show(&mut cols[1], |ui| {
-                preview(ui, t, bio, me.as_ref(), &badges);
-            });
-        });
-        if glass.look.bio != before {
-            glass.changed = true;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use model::{Game, LinkCard, Social, Work};
 
-    fn sample() -> Bio {
-        Bio {
-            on: true,
-            username: "neko".into(),
-            display: "Neko".into(),
-            about: "hi <there>".into(),
-            status: "online".into(),
-            socials: vec![Social { kind: "github".into(), label: "GitHub".into(), url: "https://github.com/x".into() }],
-            links: vec![LinkCard { title: "My site".into(), url: "https://x.com".into(), ..Default::default() }],
-            games: vec![Game { name: "Valorant".into(), username: "neko#1".into(), ..Default::default() }],
-            works: vec![Work { title: "App".into(), url: "https://y.com".into(), ..Default::default() }],
-            ..Bio::default()
+    #[test]
+    fn a_name_or_a_link_leads_to_the_service_and_nothing_else_does() {
+        let at = |kind: &str, url: &str| leads_to(&Social { kind: kind.into(), url: url.into(), ..Default::default() });
+        assert_eq!(at("tiktok", "@rez").as_deref(), Some("https://www.tiktok.com/@rez"));
+        assert_eq!(at("github", "https://github.com/a/b").as_deref(), Some("https://github.com/a/b"));
+        assert_eq!(at("custom", "https://x.org").as_deref(), Some("https://x.org"));
+        for (kind, url) in [("custom", "rez"), ("github", ""), ("github", "javascript:alert(1)"), ("github", "a/../b"), ("bitcoin", "abc")] {
+            assert_eq!(at(kind, url), None, "{kind} {url}");
         }
+        assert!(services().len() >= 26 && services().iter().all(|s| s.path.starts_with(['M', 'm'])));
     }
 
     #[test]
-    fn the_page_is_whole_and_has_each_part() {
-        let out = html(&sample(), &[]);
-        assert!(out.starts_with("<!DOCTYPE html>") && out.trim_end().ends_with("</html>"));
-        for part in ["Neko", "@neko", "github.com/x", "My site", "Valorant", "Portfolio", "online"] {
-            assert!(out.contains(part), "missing {part}");
+    fn a_picture_fills_its_place_without_being_stretched() {
+        // A tall picture in a square: all its width, a part of its height.
+        assert_eq!(part(vec2(100.0, 100.0), vec2(100.0, 200.0), Bio::MIDDLE), Rect::from_min_size(pos2(0.0, 0.25), vec2(1.0, 0.5)));
+        assert_eq!(part(vec2(100.0, 100.0), vec2(100.0, 200.0), [50.0, 0.0, 100.0]).top(), 0.0);
+        assert_eq!(part(vec2(100.0, 100.0), vec2(100.0, 200.0), [50.0, 100.0, 100.0]).bottom(), 1.0);
+        // Twice as near: half as much of it.
+        assert_eq!(part(vec2(100.0, 100.0), vec2(100.0, 100.0), [0.0, 0.0, 200.0]), Rect::from_min_size(Pos2::ZERO, vec2(0.5, 0.5)));
+    }
+
+    #[test]
+    fn a_page_link_becomes_the_picture_behind_it() {
+        let page = "https://tenor.com/view/cat-gif-12";
+        let mut bio = Bio { avatar: page.into(), banner: "https://x.org/a.png".into(), ..Default::default() };
+        let mut desk = Desk::default();
+        let ctx = egui::Context::default();
+        assert!(desk.look_behind(&mut bio, &ctx).is_empty(), "it may still be being typed");
+        desk.settled.get_mut(&Slot::Avatar).unwrap().1 -= Duration::from_secs(1);
+        assert!(matches!(&desk.look_behind(&mut bio, &ctx)[..], [Job::Real(u)] if u == page), "only the page is asked for");
+        assert!(desk.look_behind(&mut bio, &ctx).is_empty(), "once");
+        assert!(desk.looked(page, Ok("https://media1.tenor.com/m/a/cat.gif".into()), &mut bio));
+        assert!(bio.avatar == "https://media1.tenor.com/m/a/cat.gif" && bio.banner == "https://x.org/a.png");
+        // What went wrong is said, and the link stays.
+        bio.avatar = page.into();
+        assert!(!desk.looked(page, Err("it doesn't allow this".into()), &mut bio));
+        assert!(bio.avatar == page && came_of(&ctx, &desk, page).is_some_and(|c| c.1));
+    }
+
+    #[test]
+    fn only_a_song_itself_is_played_here() {
+        assert!(playable("https://x.org/a.mp3?b=1") && playable("look:bio-1.ogg"));
+        for page in ["https://www.youtube.com/watch?v=a", "http://x.org/a.mp3", "a.mp3", ""] {
+            assert!(!playable(page), "{page}");
         }
-    }
-
-    #[test]
-    fn user_text_cannot_break_out_as_html() {
-        let out = html(&sample(), &[]);
-        // The "<there>" in the bio is escaped, never a live tag.
-        assert!(out.contains("hi &lt;there&gt;") && !out.contains("<there>"));
-    }
-
-    #[test]
-    fn only_real_web_links_are_kept() {
-        let bio = Bio { links: vec![LinkCard { title: "bad".into(), url: "javascript:alert(1)".into(), ..Default::default() }], ..Bio::default() };
-        let out = html(&bio, &[]);
-        assert!(!out.contains("javascript:"), "a non-web link must be dropped");
-    }
-
-    #[test]
-    #[ignore]
-    fn write_a_sample_to_look_at() {
-        let badges = vec![
-            CustomBadge { id: 1, name: "Developer".into(), icon: "\u{1f4bb}".into(), color: [99, 102, 241], on: true, ..Default::default() },
-            CustomBadge { id: 2, name: "VIP".into(), icon: "\u{1f451}".into(), color: [236, 72, 153], on: true, ..Default::default() },
-        ];
-        let bio = Bio {
-            on: true,
-            username: "nekomacore".into(),
-            display: "Neko".into(),
-            about: "digital artist & night owl. monochrome everything.".into(),
-            avatar: "https://picsum.photos/seed/neko/200".into(),
-            banner: "https://picsum.photos/seed/band/800/300".into(),
-            status: "making things".into(),
-            accent: [139, 92, 246],
-            accent2: [17, 12, 32],
-            socials: vec![
-                Social { kind: "github".into(), label: "GitHub".into(), url: "https://github.com/x".into() },
-                Social { kind: "youtube".into(), label: "YouTube".into(), url: "https://youtube.com/@x".into() },
-                Social { kind: "x".into(), label: "X".into(), url: "https://x.com/x".into() },
-                Social { kind: "discord".into(), label: "Discord".into(), url: "https://discord.gg/x".into() },
-                Social { kind: "spotify".into(), label: "Spotify".into(), url: "https://open.spotify.com/x".into() },
-            ],
-            links: vec![
-                LinkCard { title: "My shop".into(), about: "prints & commissions".into(), url: "https://x.com".into(), icon: "\u{1f6cd}".into() },
-                LinkCard { title: "Newsletter".into(), about: "monthly".into(), url: "https://y.com".into(), icon: "\u{2709}".into() },
-            ],
-            games: vec![
-                Game { name: "Valorant".into(), username: "neko#1234".into(), about: "Immortal".into(), image: "https://picsum.photos/seed/val/300".into(), url: "https://x.com".into() },
-                Game { name: "osu!".into(), username: "neko".into(), about: String::new(), image: "https://picsum.photos/seed/osu/300".into(), url: "".into() },
-            ],
-            works: vec![
-                Work { title: "Portfolio site".into(), about: "React + three.js".into(), image: "https://picsum.photos/seed/w1/300".into(), url: "https://x.com".into() },
-                Work { title: "Album art".into(), about: "2025".into(), image: "https://picsum.photos/seed/w2/300".into(), url: "".into() },
-            ],
-            ..Bio::default()
-        };
-        std::fs::write("/tmp/bio_sample.html", html(&bio, &badges)).unwrap();
-    }
-
-    #[test]
-    fn preset_pictures_and_sites_are_real_web_links() {
-        let sites = IMG_SITES.iter().chain(BAN_SITES.iter()).chain(AVA_SITES.iter()).chain(MUSIC_SITES.iter());
-        for u in BACKDROPS.iter().chain(BANNERS.iter()).chain(sites.map(|(_, u)| u)) {
-            assert!(u.starts_with("https://"), "{u}");
-        }
-    }
-
-    #[test]
-    fn a_hidden_section_is_not_drawn() {
-        let bio = Bio { sections: vec![Section::About], ..sample() };
-        let out = html(&bio, &[]);
-        assert!(!out.contains("github.com/x"), "socials were hidden");
     }
 }

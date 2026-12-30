@@ -2583,6 +2583,7 @@ impl RustCord {
             }
             Event::Mentions { before, result } => self.mentions_loaded(before, result),
             Event::Gifs { query, result } => {
+                self.glass.bio_gifs(&query, &result);
                 if let (None, Ok(list)) = (&query, &result) {
                     // Keep trending for the next time its page opens. (Nothing is
                     // downloaded ahead of that: a provider without stills made

@@ -30,6 +30,8 @@ pub enum Job {
     Whole(String),
     /// The picture behind a link: it itself, or the one its page shows for itself.
     Link(String),
+    /// The address of the picture, clip or song itself behind a link.
+    Real(String),
     /// What a picture of yours (a small JPEG) is of.
     Look(std::sync::Arc<[u8]>),
     /// The model that sees that (see `eyes.rs`).
@@ -52,6 +54,7 @@ pub enum Answer {
     Asked { tag: String, result: Result<Value, String> },
     Thumb { url: String, result: Result<Thumb, String> },
     Whole { url: String, result: Result<Vec<u8>, String> },
+    Real { url: String, result: Result<String, String> },
     /// What the picture at `url` is of, a moment after [`Answer::Thumb`].
     Seen { url: String, sense: Option<Gist> },
     Look(Option<Gist>),
@@ -132,13 +135,46 @@ pub fn thumb(bytes: &[u8]) -> Result<Thumb, String> {
     Ok(Thumb { colours, made: egui::ColorImage::from_rgb([340, 120], made.as_raw()), pixels: egui::ColorImage::from_rgba_unmultiplied([w, h], small.as_raw()), size })
 }
 
-/// The picture a page gives for previews of itself (`og:image`), as chats show it.
-fn preview(page: &str) -> Option<String> {
-    let tag = page.split("<meta").skip(1).filter_map(|t| t.split('>').next()).find(|t| ["\"og:image\"", "'og:image'"].iter().any(|n| t.contains(n)))?;
+/// What a page says of itself in its `<meta>` called `name`, if that is an address.
+fn meta(page: &str, name: &str) -> Option<String> {
+    let named = [format!("\"{name}\""), format!("'{name}'")];
+    let tag = page.split("<meta").skip(1).filter_map(|t| t.split('>').next()).find(|t| named.iter().any(|n| t.contains(n.as_str())))?;
     let after = tag.split_once("content=")?.1;
     let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
     let url = after[1..].split(quote).next()?.replace("&amp;", "&");
     url.starts_with("https://").then_some(url)
+}
+
+/// The picture a page gives for previews of itself (`og:image`), as chats show it.
+fn preview(page: &str) -> Option<String> {
+    meta(page, "og:image")
+}
+
+/// The file's kind an address ends in ("gif"), in small letters.
+pub fn ending(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    path.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// What a page shows: what moves before what stands still.
+fn shown_by(page: &str) -> Option<String> {
+    let of = |name| meta(page, name);
+    let still = of("og:image");
+    let clip = || ["og:video:secure_url", "og:video:url", "og:video"].into_iter().filter_map(of).find(|u| ending(u) == "mp4");
+    still.clone().filter(|u| ending(u) == "gif").or_else(clip).or(still)
+}
+
+/// `url` itself if it is a picture, a clip or a song, else what its page shows.
+async fn real(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let sent = get(client, url).send().await.map_err(failed)?;
+    let kind = sent.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+    if sent.status().is_success() && ["image/", "video/mp4", "audio/"].iter().any(|k| kind.starts_with(k)) {
+        return Ok(url.to_owned());
+    }
+    drop(sent);
+    let page = read(get(client, url), MOST_JSON, |_| {}).await?;
+    let found = shown_by(&String::from_utf8_lossy(&page)).ok_or("there is no picture behind this link")?;
+    Ok(super::pins::picture(&found).unwrap_or(found))
 }
 
 async fn linked(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
@@ -206,6 +242,7 @@ pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
             }
             Job::Whole(url) => Answer::Whole { result: picture(&client, &url).await, url },
             Job::Link(url) => Answer::Whole { result: linked(&client, &url).await, url },
+            Job::Real(url) => Answer::Real { result: real(&client, &url).await, url },
             Job::Update(step) => return super::updates::run(&client, step, &em).await,
         };
         em.emit(Event::Glass(Box::new(answer)));
@@ -259,6 +296,18 @@ mod tests {
         for no in ["", r#"<meta property="og:image" content="http://x.org/a.jpg">"#, r#"<meta property="og:image">"#, r#"<meta property="og:image" content=é>"#, r#"<meta property="og:image:width" content="9">"#] {
             assert_eq!(preview(&page(no)), None, "{no}");
         }
+    }
+
+    #[test]
+    fn a_page_gives_what_moves_first() {
+        let page = |tags: &[(&str, &str)]| tags.iter().map(|(n, u)| format!("<meta property=\"{n}\" content=\"{u}\">")).collect::<String>();
+        let (gif, mp4, png) = ("https://m.x/a.gif", "https://m.x/a.mp4?b=1", "https://m.x/a.png");
+        assert_eq!(shown_by(&page(&[("og:video", mp4), ("og:image", gif)])).as_deref(), Some(gif));
+        assert_eq!(shown_by(&page(&[("og:image", png), ("og:video", mp4)])).as_deref(), Some(mp4));
+        // (A player's page is no clip.)
+        assert_eq!(shown_by(&page(&[("og:video", "https://x.org/embed/1"), ("og:image", png)])).as_deref(), Some(png));
+        assert_eq!(shown_by("<html>nothing</html>"), None);
+        assert_eq!((ending("https://a.b/c.GIF?x=.png"), ending("https://tenor.com/view/cat-gif-12")), ("gif".into(), String::new()));
     }
 
     #[test]
