@@ -349,6 +349,44 @@ fn wallhaven(words: &str, wide: bool, colour: Option<Rgb>, page: u8) -> Option<S
 }
 
 /// The pictures in Wallhaven's answer that aren't too big to use.
+/// Underage-sexual tags that must never be shown, beyond Safebooru's own
+/// safe-only rating; a post with any of these is dropped.
+const UNSAFE_TAGS: [&str; 6] = ["loli", "shota", "lolicon", "shotacon", "toddlercon", "child"];
+
+/// Safebooru (anime art, safe-rated only), the best-scored first — so a search
+/// brings the pictures people liked most. Tags are joined with a space (AND).
+fn safebooru(tags: &str, page: u8) -> Option<String> {
+    let tags = tags.trim();
+    if tags.is_empty() {
+        return None;
+    }
+    // The best liked first; never the tags above, even safe-rated.
+    let q = format!("{tags} sort:score:desc {}", UNSAFE_TAGS.map(|t| format!("-{t}")).join(" "));
+    let pid = page.saturating_sub(1).to_string();
+    let ask = [("page", "dapi"), ("s", "post"), ("q", "index"), ("json", "1"), ("limit", "30"), ("pid", &pid), ("tags", &q)];
+    reqwest::Url::parse_with_params("https://safebooru.org/index.php", ask).ok().map(Into::into)
+}
+
+/// The pictures in Safebooru's answer: safe-rated, never underage-sexual.
+fn from_safebooru(v: &Value) -> Vec<Pic> {
+    v.as_array().into_iter().flatten()
+        .filter(|p| p["rating"].as_str().unwrap_or("safe") == "safe")
+        .filter(|p| {
+            let tags = p["tags"].as_str().unwrap_or_default();
+            !tags.split(' ').any(|w| UNSAFE_TAGS.contains(&w))
+        })
+        .filter_map(|p| {
+            let (dir, img) = (p["directory"].as_str()?, p["image"].as_str()?);
+            if dir.is_empty() || img.is_empty() {
+                return None;
+            }
+            let url = format!("https://safebooru.org/images/{dir}/{img}");
+            let page = format!("https://safebooru.org/index.php?page=post&s=view&id={}", p["id"].as_u64().unwrap_or(0));
+            Some(Pic { thumb: url.clone(), full: url, page, credit: "Safebooru".into() })
+        })
+        .collect()
+}
+
 fn from_wallhaven(v: &Value) -> Vec<Pic> {
     let pics = v["data"].as_array().into_iter().flatten().filter(|p| p["purity"] == "sfw" && p["file_size"].as_u64().unwrap_or(0) < 15 << 20);
     pics.filter_map(|p| Some(Pic { thumb: https(&p["thumbs"]["original"])?, full: https(&p["path"])?, page: text(&p["url"]), credit: "Wallhaven".into() })).collect()
@@ -603,6 +641,10 @@ impl Studio {
                 self.ask_anilist(&mut jobs, "named", Want::Named(&name));
                 self.ask_wallhaven(&mut jobs, "tall", &name, None);
                 self.ask_wallhaven(&mut jobs, "pool", &name, None);
+                // The best-scored art of this name on Safebooru.
+                if let Some(url) = safebooru(&name.to_lowercase().replace(' ', "_"), self.page) {
+                    self.question(&mut jobs, "booru", url, Body::None);
+                }
             }
             // After what you like most: two of it, and what everybody does.
             Asked::Recommended => {
@@ -703,6 +745,12 @@ impl Studio {
             self.ask_anilist(jobs, "anilist", Want::Loved);
             self.ask_wallhaven(jobs, "tall", "anime", Some(colours[1]));
             self.ask_wallhaven(jobs, "pool", "anime", Some(colours[1]));
+            // The best-scored anime art of what is in it, on Safebooru.
+            let seen = self.mine.as_ref().map(|m| m.seen.clone()).unwrap_or_default();
+            let tags = seen.iter().take(2).copied().chain(["solo"]).collect::<Vec<_>>().join(" ");
+            if let Some(url) = safebooru(&tags, self.page) {
+                self.question(jobs, "booru", url, Body::None);
+            }
         }
     }
 
@@ -718,6 +766,7 @@ impl Studio {
                         "trace" => "trace.moe",
                         "photos" | "wide" => "Openverse",
                         "tall" | "pool" | "walls" => "Wallhaven",
+                        "booru" => "Safebooru",
                         _ => "AniList",
                     };
                     let e = format!("{who}: {}", tr(&e));
@@ -763,6 +812,10 @@ impl Studio {
             "tall" => {
                 let tags = vec![if self.asked == Asked::Named { self.title.clone() } else { "anime".into() }];
                 from_wallhaven(&v).into_iter().map(|p| Set { name: "Wallhaven".into(), tags: tags.clone(), avatar: Some(p), ..Set::default() }).collect()
+            }
+            "booru" => {
+                let tags = vec![if self.asked == Asked::Named { self.title.clone() } else { "anime".into() }];
+                from_safebooru(&v).into_iter().map(|p| Set { name: "Safebooru".into(), tags: tags.clone(), avatar: Some(p), ..Set::default() }).collect()
             }
             "walls" => from_wallhaven(&v).into_iter().map(|p| Set { name: "Wallhaven".into(), banner: Some(p), ..Set::default() }).collect(),
             "wide" => from_openverse(&v).into_iter().map(|p| Set { name: p.credit.split(" · ").next().unwrap_or_default().to_owned(), banner: Some(p), ..Set::default() }).collect(),
@@ -1762,9 +1815,24 @@ mod tests {
     }
 
     #[test]
+    fn safebooru_asks_for_the_best_and_never_shows_unsafe_posts() {
+        let url = safebooru("ken kaneki", 1).unwrap();
+        assert!(url.contains("safebooru.org") && url.contains("json=1") && url.contains("limit=30"), "{url}");
+        // Best-scored first, and the underage-sexual tags excluded in the query.
+        assert!(url.contains("sort%3Ascore") && url.contains("-loli") && url.contains("-shota"), "{url}");
+        assert!(safebooru("   ", 1).is_none());
+        let post = |id: u64, rating: &str, tags: &str| json!({ "id": id, "directory": "12/34", "image": format!("{id}.jpg"), "rating": rating, "tags": tags, "score": 50 });
+        let v = json!([post(1, "safe", "ken_kaneki solo"), post(2, "safe", "loli solo"), post(3, "questionable", "x"), { "directory": "", "image": "" }]);
+        let pics = from_safebooru(&v);
+        // Only the safe, clean post, with its picture URL built from directory and name.
+        assert_eq!(pics.iter().map(|p| p.full.as_str()).collect::<Vec<_>>(), ["https://safebooru.org/images/12/34/1.jpg"]);
+    }
+
+    #[test]
     fn more_of_a_list_is_its_next_page() {
         let mut s = Studio::default();
-        let page = |jobs: &[Job], n: u8| jobs.len() == 3 && jobs.iter().all(|j| matches!(j, Job::Ask { tag, .. } if tag.contains(&format!("page={n}")) || tag.contains(&format!("page:{n}"))));
+        // Every query carries the page: page=n / page:n, or Safebooru's 0-based pid=n-1.
+        let page = |jobs: &[Job], n: u8| !jobs.is_empty() && jobs.iter().all(|j| matches!(j, Job::Ask { tag, .. } if tag.contains(&format!("page={n}")) || tag.contains(&format!("page:{n}")) || tag.contains(&format!("pid={}", n - 1))));
         assert!(page(&s.by_name("Gojo"), 1) && page(&s.more(), 2));
         assert!(page(&s.begin("Dark", Asked::Shelf(2)), 1));
     }

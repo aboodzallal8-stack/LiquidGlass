@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "2.5.4";
+pub const VERSION: &str = "2.5.5";
 pub const BUILD: u32 = 20_261_229;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
@@ -38,7 +38,13 @@ const SYSTEM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64"
 const MOST_FILE: usize = 300 << 20;
 const MOST_PROGRAM: u64 = 600 << 20;
 
-const NOTES: [(&str, &[&str]); 13] = [
+const NOTES: [(&str, &[&str]); 14] = [
+    (
+        "2.5.5",
+        &[
+            "Searches now also pull the best-scored anime art from Safebooru, so a name or a dropped picture brings standout profile pictures (safe-rated only)",
+        ],
+    ),
     (
         "2.5.4",
         &[
