@@ -679,6 +679,12 @@ pub struct Bio {
     pub status: String,
     /// A picture's link for the page background, or empty for a colour wash.
     pub background: String,
+    /// A song shown on the card, like the website's music player.
+    pub song: String,
+    pub artist: String,
+    pub cover: String,
+    /// Where the song plays (opened in the browser).
+    pub music: String,
     pub accent: Rgb,
     pub accent2: Rgb,
     pub socials: Vec<Social>,
@@ -706,6 +712,10 @@ impl Default for Bio {
             banner: String::new(),
             status: String::new(),
             background: String::new(),
+            song: String::new(),
+            artist: String::new(),
+            cover: String::new(),
+            music: String::new(),
             accent: [139, 92, 246],
             accent2: [17, 12, 32],
             socials: Vec::new(),

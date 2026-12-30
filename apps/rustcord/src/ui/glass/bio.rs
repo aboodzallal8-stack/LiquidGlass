@@ -305,6 +305,43 @@ fn card<R>(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::none().fill(t.bg_hover).rounding(10.0).inner_margin(Margin::same(10.0)).show(ui, add).inner
 }
 
+// shortcut: preset thumbnails are served by picsum.photos (a public host); if it
+// is down the swatch is blank but the field and "Find online" still work.
+// Upgrade: bundle a few thumbnails with the app.
+const BACKDROPS: [&str; 5] =
+    ["https://picsum.photos/seed/glassbg1/600/760", "https://picsum.photos/seed/glassbg2/600/760", "https://picsum.photos/seed/glassbg3/600/760", "https://picsum.photos/seed/glassbg4/600/760", "https://picsum.photos/seed/glassbg5/600/760"];
+const BANNERS: [&str; 5] =
+    ["https://picsum.photos/seed/glassban1/800/280", "https://picsum.photos/seed/glassban2/800/280", "https://picsum.photos/seed/glassban3/800/280", "https://picsum.photos/seed/glassban4/800/280", "https://picsum.photos/seed/glassban5/800/280"];
+const IMG_SITE: &str = "https://unsplash.com/s/photos/aesthetic-wallpaper";
+const AVA_SITE: &str = "https://pfps.gg/pfps";
+const MUSIC_SITE: &str = "https://music.youtube.com";
+
+/// A text field for a picture or song link, with pickable preset thumbnails (if
+/// any) and a button that opens a website to find one.
+#[allow(clippy::too_many_arguments)]
+fn image_field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, hint: &str, cap: usize, presets: &[&str], site: &str) {
+    field(ui, label, value, hint, cap);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        for url in presets {
+            let (r, resp) = ui.allocate_exact_size(vec2(46.0, 30.0), Sense::click());
+            egui::Image::new((*url).to_owned()).rounding(6.0).paint_at(ui, r);
+            if value.trim() == *url {
+                ui.painter().rect_stroke(r, 6.0, Stroke::new(2.0, Color32::WHITE));
+            }
+            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                *value = (*url).to_owned();
+            }
+        }
+        if Button::secondary("Find online").size(Size::Sm).show(ui, t).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(site));
+        }
+        if !value.trim().is_empty() && Button::secondary("Clear").size(Size::Sm).show(ui, t).clicked() {
+            value.clear();
+        }
+    });
+}
+
 fn sections_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     note(ui, t, "Drag with the arrows to order them; hide one with its cross. Add a hidden one below.");
     let len = bio.sections.len();
@@ -359,8 +396,19 @@ fn socials_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     if let Some((i, a)) = act {
         run(&mut bio.socials, i, a);
     }
-    if bio.socials.len() < Bio::MOST && Button::primary("Add a social").size(Size::Sm).show(ui, t).clicked() {
-        bio.socials.push(Social { kind: "discord".into(), ..Default::default() });
+    if bio.socials.len() < Bio::MOST {
+        note(ui, t, "Add a social: pick an app, then type your link.");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            for (id, name, _) in KINDS {
+                if Button::secondary(name).size(Size::Sm).show(ui, t).clicked() {
+                    bio.socials.push(Social { kind: id.into(), ..Default::default() });
+                }
+            }
+            if Button::secondary("Custom").size(Size::Sm).show(ui, t).clicked() {
+                bio.socials.push(Social { kind: "custom".into(), ..Default::default() });
+            }
+        });
     }
 }
 
@@ -453,9 +501,14 @@ fn edit(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     field(ui, "Username", &mut bio.username, "name (shown as @name)", 40);
     field(ui, "Status", &mut bio.status, "e.g. making things", 60);
     area(ui, "About", &mut bio.about, "A line or two about you");
-    field(ui, "Avatar picture link", &mut bio.avatar, "https://… (empty = your Discord avatar)", 400);
-    field(ui, "Banner picture link", &mut bio.banner, "https://…", 400);
-    field(ui, "Background picture link", &mut bio.background, "https://… (empty = a colour)", 400);
+    image_field(ui, t, "Avatar picture link", &mut bio.avatar, "https://… (empty = your Discord avatar)", 400, &[], AVA_SITE);
+    image_field(ui, t, "Banner picture link", &mut bio.banner, "https://…", 400, &BANNERS, IMG_SITE);
+    image_field(ui, t, "Background picture link", &mut bio.background, "https://… (empty = a colour)", 400, &BACKDROPS, IMG_SITE);
+    subheading(ui, t, "Music");
+    field(ui, "Song", &mut bio.song, "Song title", 80);
+    field(ui, "Artist", &mut bio.artist, "Artist", 80);
+    image_field(ui, t, "Cover picture link", &mut bio.cover, "https://…", 400, &[], IMG_SITE);
+    image_field(ui, t, "Song link", &mut bio.music, "https://… (opens to play)", 400, &[], MUSIC_SITE);
     subheading(ui, t, "Theme");
     ui.horizontal_wrapped(|ui| {
         for (name, a, b) in THEMES {
@@ -495,10 +548,10 @@ fn chip(ui: &Ui, rect: Rect, colour: Color32, icon: &str) {
     }
 }
 
-/// The profile as it will look, drawn here in RustCord.
+/// The profile as it will look, drawn here in RustCord: a full-bleed background
+/// with a frosted glass card over it, like the website.
 fn preview(ui: &mut Ui, t: &Theme, bio: &Bio, me: Option<&discord::model::User>, badges: &[model::CustomBadge]) {
     let accent = rgb(bio.accent);
-    let w = ui.available_width().min(420.0);
     let name = if !bio.display.trim().is_empty() {
         bio.display.trim().to_owned()
     } else if !bio.username.trim().is_empty() {
@@ -506,43 +559,94 @@ fn preview(ui: &mut Ui, t: &Theme, bio: &Bio, me: Option<&discord::model::User>,
     } else {
         me.map(|u| crate::streamer::name(u).into_owned()).unwrap_or_else(|| tr("Your name").to_owned())
     };
-    Frame::none().fill(Color32::from_rgb(18, 15, 30)).rounding(20.0).stroke(Stroke::new(1.0, Color32::from_white_alpha(22))).show(ui, |ui| {
-        ui.set_width(w);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        // Banner.
-        let (banner, _) = ui.allocate_exact_size(vec2(w, 108.0), Sense::hover());
-        let tl = Rounding { nw: 20.0, ne: 20.0, sw: 0.0, se: 0.0 };
-        if bio.banner.trim().starts_with("http") {
-            egui::Image::new(bio.banner.trim().to_owned()).rounding(tl).paint_at(ui, banner);
-        } else {
-            ui.painter().rect_filled(banner, tl, accent.gamma_multiply(0.9));
-            ui.painter().rect_filled(banner, tl, Color32::from_black_alpha(40));
-        }
-        // Avatar over the banner's foot.
-        let av = Rect::from_center_size(pos2(banner.center().x, banner.bottom()), vec2(86.0, 86.0));
-        ui.painter().circle_filled(av.center(), 45.0, Color32::from_rgb(18, 15, 30));
-        let url = (bio.avatar.trim().starts_with("http")).then(|| bio.avatar.trim().to_owned()).or_else(|| me.and_then(|u| Some(u.avatar_or_default(128))));
-        crate::ui::paint_avatar_round(ui, av, 41.0, url, &name);
-        ui.painter().circle_stroke(av.center(), 43.0, Stroke::new(2.0, accent));
-        ui.add_space(48.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(&name).font(bold_font(21.0)).color(Color32::WHITE));
-            if !bio.username.trim().is_empty() {
-                ui.label(RichText::new(format!("@{}", bio.username.trim())).size(14.0).color(accent.lerp_to_gamma(Color32::WHITE, 0.3)));
+    // The page background, filling the pane behind the card.
+    let full = ui.available_rect_before_wrap();
+    if bio.background.trim().starts_with("http") {
+        egui::Image::new(bio.background.trim().to_owned()).paint_at(ui, full);
+        ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(130));
+    } else {
+        ui.painter().rect_filled(full, 0.0, rgb(bio.accent2));
+        let glow = Rect::from_min_size(full.min, vec2(full.width(), full.height() * 0.55));
+        ui.painter().rect_filled(glow, 0.0, accent.gamma_multiply(0.16));
+    }
+    ui.add_space(16.0);
+    ui.vertical_centered(|ui| {
+        let w = ui.available_width().min(380.0);
+        Frame::none().fill(Color32::from_rgba_unmultiplied(16, 13, 26, 234)).rounding(22.0).stroke(Stroke::new(1.0, Color32::from_white_alpha(30))).show(ui, |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // Banner.
+            let (banner, _) = ui.allocate_exact_size(vec2(w, 110.0), Sense::hover());
+            let tl = Rounding { nw: 22.0, ne: 22.0, sw: 0.0, se: 0.0 };
+            if bio.banner.trim().starts_with("http") {
+                egui::Image::new(bio.banner.trim().to_owned()).rounding(tl).paint_at(ui, banner);
+            } else {
+                ui.painter().rect_filled(banner, tl, accent.gamma_multiply(0.9));
+                ui.painter().rect_filled(banner, tl, Color32::from_black_alpha(40));
             }
-            if !bio.status.trim().is_empty() {
-                ui.add_space(6.0);
-                Frame::none().fill(Color32::from_white_alpha(14)).rounding(999.0).inner_margin(Margin::symmetric(11.0, 4.0)).show(ui, |ui| {
-                    ui.label(RichText::new(format!("\u{25cf} {}", bio.status.trim())).size(12.5).color(Color32::from_rgb(207, 200, 230)));
-                });
-            }
-            ui.add_space(10.0);
-            for s in &bio.sections {
-                preview_section(ui, t, bio, me, badges, accent, *s);
-            }
-            ui.add_space(14.0);
+            // Avatar over the banner's foot.
+            let av = Rect::from_center_size(pos2(banner.center().x, banner.bottom()), vec2(86.0, 86.0));
+            ui.painter().circle_filled(av.center(), 45.0, Color32::from_rgb(16, 13, 26));
+            let url = (bio.avatar.trim().starts_with("http")).then(|| bio.avatar.trim().to_owned()).or_else(|| me.map(|u| u.avatar_or_default(128)));
+            crate::ui::paint_avatar_round(ui, av, 41.0, url, &name);
+            ui.painter().circle_stroke(av.center(), 43.0, Stroke::new(2.0, accent));
+            ui.add_space(48.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new(&name).font(bold_font(21.0)).color(Color32::WHITE));
+                if !bio.username.trim().is_empty() {
+                    ui.label(RichText::new(format!("@{}", bio.username.trim())).size(14.0).color(accent.lerp_to_gamma(Color32::WHITE, 0.3)));
+                }
+                if !bio.status.trim().is_empty() {
+                    ui.add_space(6.0);
+                    Frame::none().fill(Color32::from_white_alpha(14)).rounding(999.0).inner_margin(Margin::symmetric(11.0, 4.0)).show(ui, |ui| {
+                        ui.label(RichText::new(format!("\u{25cf} {}", bio.status.trim())).size(12.5).color(Color32::from_rgb(207, 200, 230)));
+                    });
+                }
+                ui.add_space(10.0);
+                for s in &bio.sections {
+                    preview_section(ui, t, bio, me, badges, accent, *s);
+                }
+                if !bio.song.trim().is_empty() || bio.music.trim().starts_with("http") {
+                    preview_music(ui, bio, accent);
+                }
+                ui.add_space(14.0);
+            });
         });
     });
+    ui.add_space(16.0);
+}
+
+/// A small music player at the foot of the card, like the website's.
+fn preview_music(ui: &mut Ui, bio: &Bio, accent: Color32) {
+    let r = Frame::none().fill(Color32::from_white_alpha(14)).rounding(14.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
+        ui.set_width(ui.available_width() - 32.0);
+        ui.horizontal(|ui| {
+            let (thumb, _) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::hover());
+            if bio.cover.trim().starts_with("http") {
+                egui::Image::new(bio.cover.trim().to_owned()).rounding(9.0).paint_at(ui, thumb);
+            } else {
+                ui.painter().rect_filled(thumb, 9.0, accent.gamma_multiply(0.8));
+            }
+            ui.painter().circle_filled(thumb.center(), 13.0, Color32::from_black_alpha(140));
+            ui.painter().text(thumb.center(), Align2::CENTER_CENTER, "\u{25b6}", FontId::proportional(14.0), Color32::WHITE);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                let song = if bio.song.trim().is_empty() { tr("Music").to_owned() } else { bio.song.trim().to_owned() };
+                ui.label(RichText::new(song).size(14.0).color(Color32::WHITE).strong());
+                if !bio.artist.trim().is_empty() {
+                    ui.label(RichText::new(bio.artist.trim()).size(12.0).color(Color32::from_rgb(167, 159, 196)));
+                }
+                ui.add_space(4.0);
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(190.0), 4.0), Sense::hover());
+                ui.painter().rect_filled(bar, 2.0, Color32::from_white_alpha(32));
+                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * 0.35, 4.0)), 2.0, accent);
+            });
+        });
+    });
+    if r.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() && bio.music.trim().starts_with("http") {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(bio.music.trim()));
+    }
+    ui.add_space(8.0);
 }
 
 fn preview_section(ui: &mut Ui, _t: &Theme, bio: &Bio, _me: Option<&discord::model::User>, badges: &[model::CustomBadge], accent: Color32, s: Section) {
@@ -565,7 +669,7 @@ fn preview_section(ui: &mut Ui, _t: &Theme, bio: &Bio, _me: Option<&discord::mod
                         Frame::none().fill(rgb(b.color)).rounding(999.0).inner_margin(Margin::symmetric(10.0, 5.0)).show(ui, |ui| {
                             let (c, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
                             chip(ui, c, rgb(b.color), &b.icon);
-                            ui.label(RichText::new(b.name.trim()).size(12.5).color(Color32::WHITE));
+                            ui.add(egui::Label::new(RichText::new(b.name.trim()).size(12.5).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend));
                         });
                     }
                 });
@@ -579,7 +683,7 @@ fn preview_section(ui: &mut Ui, _t: &Theme, bio: &Bio, _me: Option<&discord::mod
                 for s in bio.socials.iter().filter(|s| !s.url.trim().is_empty()) {
                     let label = if s.label.trim().is_empty() { kind_name(&s.kind) } else { s.label.trim().to_owned() };
                     let r = Frame::none().fill(kind_colour(&s.kind)).rounding(12.0).inner_margin(Margin::symmetric(13.0, 8.0)).show(ui, |ui| {
-                        ui.label(RichText::new(label).size(13.0).color(Color32::WHITE));
+                        ui.add(egui::Label::new(RichText::new(label).size(13.0).color(Color32::WHITE)).wrap_mode(egui::TextWrapMode::Extend));
                     });
                     if r.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(s.url.trim()));
@@ -769,6 +873,13 @@ mod tests {
             ..Bio::default()
         };
         std::fs::write("/tmp/bio_sample.html", html(&bio, &badges)).unwrap();
+    }
+
+    #[test]
+    fn preset_pictures_and_sites_are_real_web_links() {
+        for u in BACKDROPS.iter().chain(BANNERS.iter()).chain([IMG_SITE, AVA_SITE, MUSIC_SITE].iter()) {
+            assert!(u.starts_with("https://"), "{u}");
+        }
     }
 
     #[test]
