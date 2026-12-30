@@ -130,6 +130,8 @@ pub struct Studio {
     kin: HashSet<String>,
     /// The list was put in the order of `near`.
     settled: bool,
+    /// A first ordering by colour was done, before the slow look at each picture.
+    roughed: bool,
     /// Photographs were asked for too, because nobody is called that.
     photos: bool,
     /// What the list is of, to ask for more of it, and how much there is.
@@ -476,6 +478,7 @@ impl Studio {
         self.waiting.clear();
         self.near = None;
         self.settled = false;
+        self.roughed = false;
         self.kin.clear();
         self.photos = false;
         self.open = None;
@@ -542,8 +545,9 @@ impl Studio {
 
     fn more(&mut self) -> Vec<Job> {
         self.page += 1;
-        // (Those in the order of colours are put in it anew.)
+// (Those in the order of colours are put in it anew.)
         self.settled = false;
+        self.roughed = false;
         self.ask()
     }
 
@@ -829,6 +833,22 @@ impl Studio {
 
     /// Once every picture is here (or won't be), the nearest in colour come
     /// first and those that aren't near at all go.
+    /// Looking at each picture is slow, so colours (which come with the picture)
+    /// put good matches first the moment the pictures are here, before the look
+    /// at each is done; `settle` then refines that order once it is.
+    fn rough(&mut self) {
+        let here = |p: &Pic| matches!(self.pictures.get(&p.thumb), Some(Shown::Here { .. } | Shown::Gone(_)));
+        let ready = |s: &Set| self.main(s).is_none_or(here);
+        let Some(near) = self.near.filter(|_| !self.settled && !self.roughed && self.waiting.is_empty() && !self.found.is_empty() && self.found.iter().all(ready)) else { return };
+        self.roughed = true;
+        let mut all: Vec<(f64, Set)> = std::mem::take(&mut self.found).into_iter().map(|s| {
+            let far = self.main(&s).and_then(|p| self.colours(p)).map_or(f64::MAX, |c| crate::palette::apart(near, c));
+            (if self.main(&s).is_some_and(|p| self.kin.contains(&p.full)) { far * 0.6 } else { far }, s)
+        }).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.found = all.into_iter().map(|s| s.1).collect();
+    }
+
     fn settle(&mut self) {
         let done = |s: &Set| self.main(s).is_none_or(|p| self.known(p));
         let Some(near) = self.near.filter(|_| !self.settled && self.waiting.is_empty() && !self.found.is_empty() && self.found.iter().all(done)) else { return };
@@ -1240,6 +1260,7 @@ impl RustCord {
                 coming += 1;
             }
         }
+        studio.rough();
         studio.settle();
         subheading(ui, t, "Your taste");
         let mut personal = shelf::get(|s| s.personal);
@@ -1692,6 +1713,40 @@ mod tests {
         s.pictures.insert("gone".into(), Shown::Gone(String::new()));
         s.settle();
         assert_eq!(s.found.iter().map(|f| f.avatar.as_ref().unwrap().full.as_str()).collect::<Vec<_>>(), ["green", "red"]);
+    }
+
+    #[test]
+    fn colours_order_the_list_before_each_picture_is_looked_at() {
+        // With the model on, the look at each picture is slow. The colours put
+        // good matches first straight away; the list is not settled until the
+        // looks are done.
+        let ctx = egui::Context::default();
+        let mut s = Studio::default();
+        s.sees = true;
+        let pic = |n: &str| Pic { thumb: n.into(), full: n.into(), ..Pic::default() };
+        let mut here = |n: &str, c: Rgb| {
+            let t = || ctx.load_texture("t", egui::ColorImage::new([1, 1], Color32::BLACK), Default::default());
+            s.pictures.insert(n.into(), Shown::Here { texture: t(), size: [1, 1], colours: crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1), made: t() });
+        };
+        here("red", [210, 40, 50]);
+        here("green", [40, 170, 70]);
+        let set = |a: &str| Set { avatar: Some(pic(a)), ..Set::default() };
+        s.found = vec![set("red"), set("green")];
+        s.near = Some(crate::palette::scheme(&[30, 180, 60, 255], 1, 1));
+        s.page = 1;
+        let order = |s: &Studio| s.found.iter().map(|f| f.avatar.as_ref().unwrap().full.clone()).collect::<Vec<_>>();
+        // No look yet: not settled, but the colours already lead.
+        s.settle();
+        assert!(!s.settled, "the looks are not done");
+        s.rough();
+        assert_eq!(order(&s), ["green", "red"]);
+        assert!(!s.settled && s.roughed);
+        // The looks arrive: now it settles.
+        s.senses.insert("red".into(), Some(vec![1.0f32, 0.0].into()));
+        s.senses.insert("green".into(), Some(vec![0.0f32, 1.0].into()));
+        s.settle();
+        assert!(s.settled);
+        assert_eq!(order(&s), ["green", "red"]);
     }
 
     #[test]
