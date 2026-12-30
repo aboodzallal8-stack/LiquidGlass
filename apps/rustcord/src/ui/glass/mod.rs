@@ -533,7 +533,7 @@ impl RustCord {
             STATE.with_borrow_mut(|s| {
                 s.look = look.clone();
                 // Badges you wear only for yourself: the builder's when it is mirrored.
-                if look.bio.on && look.bio.mirror {
+                if look.bio.mirror {
                     s.look.profile.badges.extend(look.bio.badges.iter().cloned());
                 }
                 s.parts = Part::ALL.into_iter().map(|p| (p, look.own(p))).collect();
