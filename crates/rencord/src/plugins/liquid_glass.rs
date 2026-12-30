@@ -582,6 +582,26 @@ impl CardColors {
     pub const ALL: [(CardColors, &'static str); 4] = [(CardColors::Picture, "From the picture"), (CardColors::Look, "The look's colours"), (CardColors::Own, "Colours of your own"), (CardColors::Theirs, "As on Discord")];
 }
 
+/// A badge you make yourself, worn on your own card only (never a real Discord
+/// badge). Its icon is an emoji or the https link of a picture.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomBadge {
+    pub id: u64,
+    pub name: String,
+    pub icon: String,
+    pub color: Rgb,
+    pub tip: String,
+    pub link: String,
+    pub on: bool,
+}
+
+impl Default for CustomBadge {
+    fn default() -> Self {
+        Self { id: 0, name: String::new(), icon: "\u{2b50}".into(), color: [120, 110, 240], tip: String::new(), link: String::new(), on: true }
+    }
+}
+
 /// Profile cards. (Only you see them so.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -605,6 +625,8 @@ pub struct ProfileLook {
     /// Badges you wear on your own card, by their names in the app's list.
     /// (Not shared with a look.)
     pub badges: BTreeSet<String>,
+    /// Badges you made yourself, worn on your own card. (Not shared.)
+    pub custom: Vec<CustomBadge>,
     /// Discord's effects that you see on yourself. (Not shared either.)
     pub effects: Effects,
 }
@@ -628,7 +650,7 @@ impl ProfileLook {
 
 impl Default for ProfileLook {
     fn default() -> Self {
-        Self { on: true, everyone: false, colors: CardColors::Picture, own: [[96, 84, 230], [220, 80, 160]], strength: 45.0, corner: 16.0, round: 100.0, ring: 3.0, falling: true, countdown: true, badges: BTreeSet::new(), effects: Effects::default() }
+        Self { on: true, everyone: false, colors: CardColors::Picture, own: [[96, 84, 230], [220, 80, 160]], strength: 45.0, corner: 16.0, round: 100.0, ring: 3.0, falling: true, countdown: true, badges: BTreeSet::new(), custom: Vec::new(), effects: Effects::default() }
     }
 }
 
@@ -1099,7 +1121,7 @@ impl Look {
     /// The look as text for somebody else.
     pub fn to_text(&self) -> String {
         // (Who you gave a colour to is nobody else's business.)
-        format!("{PREFIX}{}", Self { people: BTreeMap::new(), falling: Falling { own: Vec::new(), ..self.falling.clone() }, profile: ProfileLook { badges: BTreeSet::new(), effects: Effects::default(), ..self.profile.clone() }, ..self.clone() }.to_json())
+        format!("{PREFIX}{}", Self { people: BTreeMap::new(), falling: Falling { own: Vec::new(), ..self.falling.clone() }, profile: ProfileLook { badges: BTreeSet::new(), custom: Vec::new(), effects: Effects::default(), ..self.profile.clone() }, ..self.clone() }.to_json())
     }
 
     /// A look somebody sent, or a file's: None if it isn't one.
@@ -1541,6 +1563,19 @@ mod tests {
             assert_eq!(Look::from_text(wrong), None, "{wrong}");
         }
         assert_eq!(Look::from_text(&format!("rustcord-glass:{}", " ".repeat(MAX_TEXT))), None);
+    }
+
+    #[test]
+    fn badges_you_make_are_kept_on_this_device_but_never_shared() {
+        let badge = CustomBadge { id: 1, name: "VIP".into(), icon: "\u{1f451}".into(), color: [255, 0, 0], tip: "hi".into(), link: "https://x".into(), on: true };
+        let look = Look { profile: ProfileLook { custom: vec![badge.clone()], ..ProfileLook::default() }, ..Look::default() };
+        // Saved on this device and back, they are the same.
+        assert_eq!(Look::from_json(&look.to_json()).profile.custom, vec![badge]);
+        // Shared with someone else, they are gone (your card only).
+        let shared = Look::from_text(&look.to_text()).unwrap();
+        assert!(shared.profile.custom.is_empty());
+        // A look saved before they existed still loads.
+        assert!(Look::from_json(r#"{"profile":{"on":true}}"#).profile.custom.is_empty());
     }
 
     #[test]

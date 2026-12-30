@@ -588,13 +588,95 @@ fn card_preview(ui: &mut Ui, t: &Theme, look: &ProfileLook, me: Option<&discord:
         crate::ui::paint_nameplate(ui, Rect::from_min_max(pos2(left - 10.0, rect.top() + 55.0), pos2(rect.right() - 12.0, rect.top() + 89.0)), 8.0, me, crate::ui::Plate::MemberList, false, true, None);
     }
     ui.painter().text(pos2(left, rect.top() + 72.0), Align2::LEFT_CENTER, &name, bold_font(20.0), Color32::WHITE);
-    if worn.is_empty() {
+    let customs: Vec<&model::CustomBadge> = look.custom.iter().filter(|b| b.on).collect();
+    if worn.is_empty() && customs.is_empty() {
         ui.painter().text(pos2(left, rect.top() + 98.0), Align2::LEFT_CENTER, tr("Pick badges below to see them here."), FontId::proportional(13.0), Color32::from_white_alpha(190));
     }
     let across = ((rect.right() - 12.0 - left) / 28.0).max(1.0) as usize;
-    for (i, b) in worn.iter().take(across * 2).enumerate() {
+    for i in 0..(worn.len() + customs.len()).min(across * 2) {
         let at = pos2(left + 12.0 + 28.0 * (i % across) as f32, rect.top() + 100.0 + 26.0 * (i / across) as f32);
-        crate::ui::paint_contained(ui, Rect::from_center_size(at, vec2(24.0, 24.0)), egui::Image::new(b.icon));
+        let slot = Rect::from_center_size(at, vec2(24.0, 24.0));
+        match worn.get(i) {
+            Some(b) => crate::ui::paint_contained(ui, slot, egui::Image::new(b.icon)),
+            None => paint_custom_badge(ui, slot, customs[i - worn.len()]),
+        }
+    }
+}
+
+/// One of your own badges, as a chip: its colour, with its emoji or picture.
+fn paint_custom_badge(ui: &Ui, rect: Rect, b: &model::CustomBadge) {
+    let c = b.color;
+    ui.painter().rect_filled(rect, 6.0, Color32::from_rgb(c[0], c[1], c[2]));
+    let icon = b.icon.trim();
+    if icon.starts_with("http") {
+        crate::ui::paint_contained(ui, rect.shrink(3.0), egui::Image::new(icon.to_owned()));
+    } else if !icon.is_empty() {
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(15.0), Color32::WHITE);
+    }
+}
+
+/// The most badges of your own you may make.
+const CUSTOM_MAX: usize = 24;
+
+/// The next free number for a new badge of your own.
+fn next_custom_id(list: &[model::CustomBadge]) -> u64 {
+    list.iter().map(|b| b.id).max().unwrap_or(0) + 1
+}
+
+/// Make, change, order and remove your own badges. True when one changed.
+fn custom_badges_ui(ui: &mut Ui, t: &Theme, look: &mut ProfileLook) {
+    subheading(ui, t, "Badges you make");
+    note(ui, t, "Your own badges, worn on your card only — never real Discord badges. An icon is an emoji or a picture's link.");
+    ui.add_space(6.0);
+    let (mut remove, mut copy, mut up, mut down) = (None, None, None, None);
+    let count = look.custom.len();
+    for (i, b) in look.custom.iter_mut().enumerate() {
+        Frame::none().fill(t.bg_hover).rounding(10.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.checkbox(&mut b.on, "").on_hover_text(tr("Wear it"));
+                let (chip, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                paint_custom_badge(ui, chip, b);
+                ui.add(TextEdit::singleline(&mut b.name).hint_text(tr("Name")).char_limit(40).desired_width(150.0));
+                if i > 0 && icon_button(ui, t, icon::CHEVRON, Size::Sm, "Move up").clicked() {
+                    up = Some(i);
+                }
+                if i + 1 < count && icon_button(ui, t, icon::CHEVRON_DOWN, Size::Sm, "Move down").clicked() {
+                    down = Some(i);
+                }
+                if icon_button(ui, t, icon::COPY, Size::Sm, "Duplicate").clicked() {
+                    copy = Some(i);
+                }
+                if icon_button(ui, t, icon::DELETE, Size::Sm, "Delete").clicked() {
+                    remove = Some(i);
+                }
+            });
+            ui.add_space(6.0);
+            ui.add(TextEdit::singleline(&mut b.icon).hint_text(tr("An emoji, or a picture's https link")).char_limit(400).desired_width(ui.available_width().min(320.0)));
+            colour(ui, t, "Colour behind it", &mut b.color);
+            ui.add(TextEdit::singleline(&mut b.tip).hint_text(tr("What it says when hovered (optional)")).char_limit(100).desired_width(ui.available_width().min(320.0)));
+            ui.add(TextEdit::singleline(&mut b.link).hint_text(tr("A link to open when clicked (optional)")).char_limit(400).desired_width(ui.available_width().min(320.0)));
+        });
+        ui.add_space(8.0);
+    }
+    if let Some(i) = up {
+        look.custom.swap(i, i - 1);
+    } else if let Some(i) = down {
+        look.custom.swap(i, i + 1);
+    } else if let Some(i) = copy.filter(|_| look.custom.len() < CUSTOM_MAX) {
+        let mut b = look.custom[i].clone();
+        b.id = next_custom_id(&look.custom);
+        look.custom.insert(i + 1, b);
+    } else if let Some(i) = remove {
+        look.custom.remove(i);
+    }
+    if look.custom.len() < CUSTOM_MAX {
+        if Button::primary("Add a badge").size(Size::Sm).show(ui, t).clicked() {
+            let id = next_custom_id(&look.custom);
+            look.custom.push(model::CustomBadge { id, name: tr("My badge").to_owned(), ..Default::default() });
+        }
+    } else {
+        note(ui, t, "That is as many badges of your own as a card holds.");
     }
 }
 
@@ -693,6 +775,8 @@ fn profile_page(ui: &mut Ui, t: &Theme, look: &mut ProfileLook, next: Option<Nex
             }
         });
     }
+    ui.add_space(10.0);
+    custom_badges_ui(ui, t, look);
     *look != before
 }
 
@@ -1799,6 +1883,19 @@ fn preset_card(ui: &mut Ui, t: &Theme, name: &str, look: &Look, here: bool) -> e
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_badge_of_your_own_gets_a_number_not_used_yet() {
+        let b = |id| model::CustomBadge { id, ..Default::default() };
+        assert_eq!(next_custom_id(&[]), 1);
+        assert_eq!(next_custom_id(&[b(1), b(5), b(3)]), 6);
+        // A duplicate keeps every field but takes a fresh number.
+        let mut list = vec![model::CustomBadge { id: 2, name: "VIP".into(), ..Default::default() }];
+        let mut copy = list[0].clone();
+        copy.id = next_custom_id(&list);
+        list.insert(1, copy);
+        assert_eq!((list[1].id, list[1].name.as_str()), (3, "VIP"));
+    }
 
     #[test]
     fn the_pages_together_put_everything_back() {
