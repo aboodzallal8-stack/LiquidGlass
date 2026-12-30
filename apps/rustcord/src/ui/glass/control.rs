@@ -799,6 +799,31 @@ impl RustCord {
         self.open_glass_control(ctx);
     }
 
+    /// Pictures dropped while the Profile Studio is open: take the first one as
+    /// "find images like this" (crop it into a profile and search for its like).
+    /// True when the studio is the one that owns the drop.
+    pub(crate) fn studio_take_drop(&mut self, ctx: &egui::Context, dropped: &[egui::DroppedFile]) -> bool {
+        if !(self.glass.open && matches!(self.glass.tab, Tab::Studio)) {
+            return false;
+        }
+        let is_image = |n: &str| {
+            let n = n.to_ascii_lowercase();
+            [".png", ".jpg", ".jpeg", ".webp", ".gif"].iter().any(|e| n.ends_with(e))
+        };
+        let bytes = dropped.iter().find_map(|f| match (&f.path, &f.bytes) {
+            (Some(p), _) if is_image(&p.to_string_lossy()) => std::fs::read(p).ok(),
+            (None, Some(b)) if is_image(&f.name) => Some(b.to_vec()),
+            _ => None,
+        });
+        if let Some(bytes) = bytes {
+            match self.glass.studio.take_mine(ctx, bytes) {
+                Ok(jobs) => self.studio_send(jobs),
+                Err(e) => self.glass.studio.errors.push(tr(&e).into()),
+            }
+        }
+        true
+    }
+
     /// The control centre, while it's open.
     pub(crate) fn glass_control_ui(&mut self, ctx: &egui::Context) {
         if !self.glass.open {

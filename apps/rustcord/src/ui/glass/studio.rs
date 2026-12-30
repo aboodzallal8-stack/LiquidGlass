@@ -125,7 +125,7 @@ pub struct Studio {
     /// The search the answers belong to, and what it still waits for.
     turn: u64,
     waiting: HashSet<String>,
-    errors: Vec<String>,
+    pub(super) errors: Vec<String>,
     /// Banners of what was searched for: as good as nearer in colour.
     kin: HashSet<String>,
     /// The list was put in the order of `near`.
@@ -864,7 +864,7 @@ impl Studio {
 
     /// A picture of yours: it is looked at first, if it can be, then a set is
     /// made for it.
-    fn take_mine(&mut self, ctx: &egui::Context, bytes: Vec<u8>) -> Result<Vec<Job>, String> {
+    pub(super) fn take_mine(&mut self, ctx: &egui::Context, bytes: Vec<u8>) -> Result<Vec<Job>, String> {
         self.put_mine(ctx, bytes)?;
         self.sees = eyes::here();
         match &self.mine {
@@ -911,7 +911,7 @@ fn cover(ui: &Ui, rect: Rect, rounding: impl Into<egui::Rounding>, texture: egui
 }
 
 impl RustCord {
-    fn studio_send(&mut self, jobs: Vec<Job>) {
+    pub(super) fn studio_send(&mut self, jobs: Vec<Job>) {
         for job in jobs {
             self.backend.send(Command::Glass(Box::new(job)));
         }
@@ -1105,7 +1105,7 @@ impl RustCord {
             // (A link needs no press.)
             go |= pasted(ui, &r) && studio.typed.trim().starts_with("https://");
             go |= Button::primary("Search").size(Size::Sm).enabled(!studio.typed.trim().is_empty()).show(ui, t).clicked();
-            if Button::secondary("Search by picture…").size(Size::Sm).show(ui, t).clicked() {
+            if Button::secondary("Search by picture…").size(Size::Sm).show(ui, t).on_hover_text(tr("Pick a picture, or drag one onto the window: it crops into a profile and finds its like.")).clicked() {
                 let picked = rfd::FileDialog::new().set_title(tr("Choose a Picture")).add_filter(tr("Pictures"), &["png", "jpg", "jpeg", "webp", "gif"]).pick_file();
                 match picked.map(|p| std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| studio.take_mine(ui.ctx(), b))) {
                     Some(Ok(more)) => jobs.extend(more),

@@ -2483,6 +2483,10 @@ impl RustCord {
         if self.onboarding_covers_chat() {
             return;
         }
+        // The open Profile Studio takes a dropped picture to search by.
+        if self.studio_take_drop(ctx, &dropped) {
+            return;
+        }
         // A slash command's file option takes one.
         if self.command_take_drop(&dropped) {
             return;
