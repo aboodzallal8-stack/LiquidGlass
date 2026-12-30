@@ -306,20 +306,23 @@ fn card<R>(ui: &mut Ui, t: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 // shortcut: preset thumbnails are served by picsum.photos (a public host); if it
-// is down the swatch is blank but the field and "Find online" still work.
+// is down the swatch is blank but the field and the site buttons still work.
 // Upgrade: bundle a few thumbnails with the app.
 const BACKDROPS: [&str; 5] =
-    ["https://picsum.photos/seed/glassbg1/600/760", "https://picsum.photos/seed/glassbg2/600/760", "https://picsum.photos/seed/glassbg3/600/760", "https://picsum.photos/seed/glassbg4/600/760", "https://picsum.photos/seed/glassbg5/600/760"];
+    ["https://picsum.photos/seed/glassbg1/600/760?blur=3", "https://picsum.photos/seed/glassbg2/600/760?blur=3", "https://picsum.photos/seed/glassbg3/600/760?blur=3", "https://picsum.photos/seed/glassbg4/600/760?blur=3", "https://picsum.photos/seed/glassbg5/600/760?blur=3"];
 const BANNERS: [&str; 5] =
     ["https://picsum.photos/seed/glassban1/800/280", "https://picsum.photos/seed/glassban2/800/280", "https://picsum.photos/seed/glassban3/800/280", "https://picsum.photos/seed/glassban4/800/280", "https://picsum.photos/seed/glassban5/800/280"];
-const IMG_SITE: &str = "https://unsplash.com/s/photos/aesthetic-wallpaper";
-const AVA_SITE: &str = "https://pfps.gg/pfps";
-const MUSIC_SITE: &str = "https://music.youtube.com";
+// (label, url) pairs for the "find one online" buttons — nice sites with search,
+// photos and animated GIFs (a GIF link animates right in the card).
+const IMG_SITES: [(&str, &str); 2] = [("Photos", "https://www.pexels.com/search/aesthetic/"), ("GIFs", "https://tenor.com/search/live-wallpaper-gifs")];
+const BAN_SITES: [(&str, &str); 2] = [("Photos", "https://www.pexels.com/search/banner/"), ("GIFs", "https://tenor.com/search/banner-gifs")];
+const AVA_SITES: [(&str, &str); 2] = [("PFPs", "https://pfps.gg/pfps"), ("GIFs", "https://tenor.com/search/anime-pfp-gifs")];
+const MUSIC_SITES: [(&str, &str); 1] = [("Find online", "https://music.youtube.com")];
 
 /// A text field for a picture or song link, with pickable preset thumbnails (if
-/// any) and a button that opens a website to find one.
+/// any) and buttons that open websites to find one (photos and GIFs).
 #[allow(clippy::too_many_arguments)]
-fn image_field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, hint: &str, cap: usize, presets: &[&str], site: &str) {
+fn image_field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, hint: &str, cap: usize, presets: &[&str], sites: &[(&str, &str)]) {
     field(ui, label, value, hint, cap);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
@@ -333,8 +336,10 @@ fn image_field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, hint: &s
                 *value = (*url).to_owned();
             }
         }
-        if Button::secondary("Find online").size(Size::Sm).show(ui, t).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(site));
+        for (label, url) in sites {
+            if Button::secondary(label).size(Size::Sm).show(ui, t).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
+            }
         }
         if !value.trim().is_empty() && Button::secondary("Clear").size(Size::Sm).show(ui, t).clicked() {
             value.clear();
@@ -462,10 +467,25 @@ fn games_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     if let Some((i, a)) = act {
         run(&mut bio.games, i, a);
     }
-    if bio.games.len() < Bio::MOST && Button::primary("Add a game").size(Size::Sm).show(ui, t).clicked() {
-        bio.games.push(Game::default());
+    if bio.games.len() < Bio::MOST {
+        note(ui, t, "Pick a game, or add your own to type its name.");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            for name in GAMES {
+                if !bio.games.iter().any(|g| g.name == name) && Button::secondary(name).size(Size::Sm).show(ui, t).clicked() {
+                    bio.games.push(Game { name: name.to_owned(), ..Default::default() });
+                }
+            }
+            if Button::primary("Add your own").size(Size::Sm).show(ui, t).clicked() {
+                bio.games.push(Game::default());
+            }
+        });
     }
 }
+
+/// Popular games offered as quick picks; any other name can be typed in.
+const GAMES: [&str; 12] =
+    ["Roblox", "Minecraft", "Valorant", "Fortnite", "League of Legends", "CS2", "Genshin Impact", "Overwatch 2", "Apex Legends", "Call of Duty", "GTA V", "osu!"];
 
 fn works_editor(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     let len = bio.works.len();
@@ -501,14 +521,14 @@ fn edit(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     field(ui, "Username", &mut bio.username, "name (shown as @name)", 40);
     field(ui, "Status", &mut bio.status, "e.g. making things", 60);
     area(ui, "About", &mut bio.about, "A line or two about you");
-    image_field(ui, t, "Avatar picture link", &mut bio.avatar, "https://… (empty = your Discord avatar)", 400, &[], AVA_SITE);
-    image_field(ui, t, "Banner picture link", &mut bio.banner, "https://…", 400, &BANNERS, IMG_SITE);
-    image_field(ui, t, "Background picture link", &mut bio.background, "https://… (empty = a colour)", 400, &BACKDROPS, IMG_SITE);
+    image_field(ui, t, "Avatar picture link", &mut bio.avatar, "https://… a direct .png / .jpg / .gif (empty = your Discord avatar)", 400, &[], &AVA_SITES);
+    image_field(ui, t, "Banner picture link", &mut bio.banner, "https://… a picture or a GIF", 400, &BANNERS, &BAN_SITES);
+    image_field(ui, t, "Background picture link", &mut bio.background, "https://… a picture or a GIF (empty = a colour)", 400, &BACKDROPS, &IMG_SITES);
     subheading(ui, t, "Music");
     field(ui, "Song", &mut bio.song, "Song title", 80);
     field(ui, "Artist", &mut bio.artist, "Artist", 80);
-    image_field(ui, t, "Cover picture link", &mut bio.cover, "https://…", 400, &[], IMG_SITE);
-    image_field(ui, t, "Song link", &mut bio.music, "https://… (opens to play)", 400, &[], MUSIC_SITE);
+    image_field(ui, t, "Cover picture link", &mut bio.cover, "https://…", 400, &[], &IMG_SITES);
+    image_field(ui, t, "Song link", &mut bio.music, "https://… (opens to play)", 400, &[], &MUSIC_SITES);
     subheading(ui, t, "Theme");
     ui.horizontal_wrapped(|ui| {
         for (name, a, b) in THEMES {
@@ -535,6 +555,19 @@ fn edit(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     if Button::secondary("Reset the whole profile").size(Size::Sm).show(ui, t).clicked() {
         *bio = Bio { on: true, ..Bio::default() };
     }
+}
+
+/// The display name with a soft accent glow, like the website's.
+fn glow_name(ui: &mut Ui, name: &str, accent: Color32) {
+    let font = bold_font(22.0);
+    let size = ui.painter().layout_no_wrap(name.to_owned(), font.clone(), Color32::WHITE).size();
+    let (rect, _) = ui.allocate_exact_size(size + vec2(8.0, 6.0), Sense::hover());
+    let c = rect.center();
+    let glow = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 85);
+    for d in [vec2(1.6, 0.0), vec2(-1.6, 0.0), vec2(0.0, 1.6), vec2(0.0, -1.6)] {
+        ui.painter().text(c + d, Align2::CENTER_CENTER, name, font.clone(), glow);
+    }
+    ui.painter().text(c, Align2::CENTER_CENTER, name, font.clone(), Color32::WHITE);
 }
 
 /// A chip: a colour with an emoji or a picture.
@@ -592,7 +625,7 @@ fn preview(ui: &mut Ui, t: &Theme, bio: &Bio, me: Option<&discord::model::User>,
             ui.painter().circle_stroke(av.center(), 43.0, Stroke::new(2.0, accent));
             ui.add_space(48.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(&name).font(bold_font(21.0)).color(Color32::WHITE));
+                glow_name(ui, &name, accent);
                 if !bio.username.trim().is_empty() {
                     ui.label(RichText::new(format!("@{}", bio.username.trim())).size(14.0).color(accent.lerp_to_gamma(Color32::WHITE, 0.3)));
                 }
@@ -877,7 +910,8 @@ mod tests {
 
     #[test]
     fn preset_pictures_and_sites_are_real_web_links() {
-        for u in BACKDROPS.iter().chain(BANNERS.iter()).chain([IMG_SITE, AVA_SITE, MUSIC_SITE].iter()) {
+        let sites = IMG_SITES.iter().chain(BAN_SITES.iter()).chain(AVA_SITES.iter()).chain(MUSIC_SITES.iter());
+        for u in BACKDROPS.iter().chain(BANNERS.iter()).chain(sites.map(|(_, u)| u)) {
             assert!(u.starts_with("https://"), "{u}");
         }
     }
