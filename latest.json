@@ -1,39 +1,39 @@
 [
  {
-  "tag_name": "v2.5.2",
+  "tag_name": "v2.5.3",
   "prerelease": false,
   "draft": false,
-  "body": "فئات الأشياء (سيارات، كرة قدم، فضاء) تجيب صورها الحقيقية، وكل تأثيرات ديسكورد حتى المحذوفة صارت مضمّنة.",
+  "body": "اسحب أي صورة على استوديو البروفايل: يقصها أفتار وبنر على طول، ويلاقي لك صور شبيهها.",
   "assets": [
    {
-    "name": "LiquidGlass-2.5.2-linux-x86_64-from-b3a85421ff58.glassupdate",
-    "size": 11888281,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.2-linux-x86_64-from-b3a85421ff58.glassupdate"
+    "name": "LiquidGlass-2.5.3-linux-x86_64-from-d4c591746bfe.glassupdate",
+    "size": 9514926,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.3-linux-x86_64-from-d4c591746bfe.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.2-linux-x86_64-from-d4c591746bfe.glassupdate",
-    "size": 8983713,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.2-linux-x86_64-from-d4c591746bfe.glassupdate"
+    "name": "LiquidGlass-2.5.3-linux-x86_64-from-e9d8671071d8.glassupdate",
+    "size": 7884157,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.3-linux-x86_64-from-e9d8671071d8.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.2-linux-x86_64.glassupdate",
-    "size": 29355562,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.2-linux-x86_64.glassupdate"
+    "name": "LiquidGlass-2.5.3-linux-x86_64.glassupdate",
+    "size": 29353368,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.3-linux-x86_64.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.2-windows-x86_64-from-da88a3d7ecac.glassupdate",
-    "size": 8399636,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.2-windows-x86_64-from-da88a3d7ecac.glassupdate"
+    "name": "LiquidGlass-2.5.3-windows-x86_64-from-bb8d85a81b2b.glassupdate",
+    "size": 5116859,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.3-windows-x86_64-from-bb8d85a81b2b.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.2-windows-x86_64-from-dcb07f3468f0.glassupdate",
-    "size": 6448530,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.2-windows-x86_64-from-dcb07f3468f0.glassupdate"
+    "name": "LiquidGlass-2.5.3-windows-x86_64-from-dcb07f3468f0.glassupdate",
+    "size": 6688725,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.3-windows-x86_64-from-dcb07f3468f0.glassupdate"
    },
    {
-    "name": "LiquidGlass-2.5.2-windows-x86_64.glassupdate",
-    "size": 26742614,
-    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.2-windows-x86_64.glassupdate"
+    "name": "LiquidGlass-2.5.3-windows-x86_64.glassupdate",
+    "size": 26742168,
+    "browser_download_url": "https://github.com/aboodzallal8-stack/LiquidGlass/raw/updates/LiquidGlass-2.5.3-windows-x86_64.glassupdate"
    }
   ]
  }
