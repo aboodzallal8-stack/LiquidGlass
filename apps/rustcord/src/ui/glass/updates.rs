@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "2.6.0";
-pub const BUILD: u32 = 20_261_229;
+pub const VERSION: &str = "2.7.0";
+pub const BUILD: u32 = 20_261_230;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
 const KEY: [u8; 32] = [
@@ -38,7 +38,13 @@ const SYSTEM: &str = if cfg!(windows) { "windows-x86_64" } else { "linux-x86_64"
 const MOST_FILE: usize = 300 << 20;
 const MOST_PROGRAM: u64 = 600 << 20;
 
-const NOTES: [(&str, &[&str]); 15] = [
+const NOTES: [(&str, &[&str]); 16] = [
+    (
+        "2.7.0",
+        &[
+            "A full Profile Builder on its own page: a personal profile with your name, status, bio, avatar, banner and background, social links, games and a portfolio, plus preset themes and your own colours — built with a live preview beside it and kept on your device only, no website and no link",
+        ],
+    ),
     (
         "2.6.0",
         &[

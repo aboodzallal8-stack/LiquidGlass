@@ -3869,6 +3869,12 @@ impl RustCord {
                 self.open_glass_control(&ctx);
                 return;
             }
+            // Straight to the Profile Builder page (screenshot aid).
+            "glass-bio" => {
+                let ctx = self.ctx.clone();
+                self.open_glass_bio(&ctx);
+                return;
+            }
             // The Request Log window, recording for this run (not saved).
             "request-log" => {
                 self.prefs.experiments.request_log = true;

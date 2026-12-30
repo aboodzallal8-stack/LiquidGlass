@@ -20,6 +20,7 @@
 mod badges;
 mod colours;
 pub(crate) mod effects;
+pub(crate) mod bio;
 mod control;
 mod eyes;
 pub mod gpu;

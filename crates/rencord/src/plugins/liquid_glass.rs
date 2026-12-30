@@ -602,6 +602,121 @@ impl Default for CustomBadge {
     }
 }
 
+/// A social link on the bio page: a known kind (youtube, github…) for its icon,
+/// a label, and where it goes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Social {
+    pub kind: String,
+    pub label: String,
+    pub url: String,
+}
+
+/// A game on the bio page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Game {
+    pub name: String,
+    pub image: String,
+    pub username: String,
+    pub url: String,
+    pub about: String,
+}
+
+/// A project in the portfolio.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Work {
+    pub title: String,
+    pub image: String,
+    pub about: String,
+    pub url: String,
+}
+
+/// A link card on the bio page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkCard {
+    pub title: String,
+    pub about: String,
+    pub url: String,
+    pub icon: String,
+}
+
+/// The parts of the bio page, in the order they are shown; leave one out to hide it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Section {
+    About,
+    Socials,
+    Links,
+    Games,
+    Portfolio,
+    Badges,
+}
+
+impl Section {
+    pub const ALL: [(Section, &'static str); 6] = [
+        (Section::About, "About"),
+        (Section::Socials, "Socials"),
+        (Section::Links, "Links"),
+        (Section::Games, "Games"),
+        (Section::Portfolio, "Portfolio"),
+        (Section::Badges, "Badges"),
+    ];
+}
+
+/// Your own bio page, in the style of a one-link profile: edited here, saved on
+/// this device, and exported as a standalone web page you host and share.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bio {
+    pub on: bool,
+    pub username: String,
+    pub display: String,
+    pub about: String,
+    pub avatar: String,
+    pub banner: String,
+    pub status: String,
+    /// A picture's link for the page background, or empty for a colour wash.
+    pub background: String,
+    pub accent: Rgb,
+    pub accent2: Rgb,
+    pub socials: Vec<Social>,
+    pub games: Vec<Game>,
+    pub works: Vec<Work>,
+    pub links: Vec<LinkCard>,
+    pub sections: Vec<Section>,
+}
+
+impl Bio {
+    pub const MOST: usize = 24;
+    pub fn shows(&self, s: Section) -> bool {
+        self.sections.contains(&s)
+    }
+}
+
+impl Default for Bio {
+    fn default() -> Self {
+        Self {
+            on: false,
+            username: String::new(),
+            display: String::new(),
+            about: String::new(),
+            avatar: String::new(),
+            banner: String::new(),
+            status: String::new(),
+            background: String::new(),
+            accent: [139, 92, 246],
+            accent2: [17, 12, 32],
+            socials: Vec::new(),
+            games: Vec::new(),
+            works: Vec::new(),
+            links: Vec::new(),
+            sections: Section::ALL.iter().map(|s| s.0).collect(),
+        }
+    }
+}
+
 /// Profile cards. (Only you see them so.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -815,6 +930,8 @@ pub struct Look {
     /// How fast the accent and the light go through all colours; 0: not.
     pub cycle: f32,
     pub profile: ProfileLook,
+    /// Your own bio page (a one-link profile), device-only.
+    pub bio: Bio,
     pub mentions: Mentions,
     /// Colours picked for people, by their id. (Not shared with a look.)
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -890,6 +1007,7 @@ impl Default for Look {
             speaks_dance: Dance::Round,
             cycle: 0.0,
             profile: ProfileLook::default(),
+            bio: Bio::default(),
             mentions: Mentions::default(),
             people: BTreeMap::new(),
             falling: Falling::default(),
@@ -1121,7 +1239,7 @@ impl Look {
     /// The look as text for somebody else.
     pub fn to_text(&self) -> String {
         // (Who you gave a colour to is nobody else's business.)
-        format!("{PREFIX}{}", Self { people: BTreeMap::new(), falling: Falling { own: Vec::new(), ..self.falling.clone() }, profile: ProfileLook { badges: BTreeSet::new(), custom: Vec::new(), effects: Effects::default(), ..self.profile.clone() }, ..self.clone() }.to_json())
+        format!("{PREFIX}{}", Self { people: BTreeMap::new(), falling: Falling { own: Vec::new(), ..self.falling.clone() }, profile: ProfileLook { badges: BTreeSet::new(), custom: Vec::new(), effects: Effects::default(), ..self.profile.clone() }, bio: Bio::default(), ..self.clone() }.to_json())
     }
 
     /// A look somebody sent, or a file's: None if it isn't one.
@@ -1133,7 +1251,7 @@ impl Look {
         let json = &text[text.find(PREFIX)? + PREFIX.len()..];
         let look = serde_json::Deserializer::from_str(json).into_iter::<Self>().next()?.ok()?;
         let look = look.checked();
-        Some(Self { people: BTreeMap::new(), profile: ProfileLook { badges: BTreeSet::new(), effects: Effects::default(), ..look.profile.clone() }, ..look })
+        Some(Self { people: BTreeMap::new(), profile: ProfileLook { badges: BTreeSet::new(), effects: Effects::default(), ..look.profile.clone() }, bio: Bio::default(), ..look })
     }
 
     /// How clear the glass is, in one go: its amounts, not its colours.

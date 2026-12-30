@@ -31,6 +31,7 @@ enum Tab {
     Sound,
     Profile,
     Studio,
+    Bio,
     Mentions,
     Presets,
     Themes,
@@ -53,7 +54,7 @@ impl Tab {
                 (Tab::Motion, "Motion", icon::BOLT),
             ],
         ),
-        ("You", &[(Tab::Studio, "Profile Studio", icon::IMAGE_PLUS), (Tab::Profile, "Profile and badges", icon::BADGE), (Tab::Mentions, "Mentions", icon::BELL)]),
+        ("You", &[(Tab::Studio, "Profile Studio", icon::IMAGE_PLUS), (Tab::Bio, "Profile Builder", icon::FRIENDS), (Tab::Profile, "Profile and badges", icon::BADGE), (Tab::Mentions, "Mentions", icon::BELL)]),
         ("In calls", &[(Tab::Calls, "Calls and speaking", icon::VOICE), (Tab::Sound, "Sound and echo", icon::MIC)]),
         (
             "LiquidGlass",
@@ -130,6 +131,7 @@ fn reset_page(look: &mut Look, tab: Tab, part: Part) {
             back!(tiles, tile_colors, tile_strength, people, speaks, speaking, speaks_with, speaks_size, speaks_speed, speaks_stickers, speaks_dance, call_scene, calls);
         }
         Tab::Profile => back!(profile),
+        Tab::Bio => back!(bio),
         Tab::Mentions => back!(mentions),
         Tab::Presets | Tab::Themes | Tab::Studio | Tab::Sound | Tab::Updates => {}
         Tab::Performance => back!(detail, frames, smooth, ambient, away),
@@ -252,7 +254,7 @@ fn amounts(ui: &mut Ui, t: &Theme, rows: &mut [Amount]) -> bool {
 }
 
 /// A switch with its description. True when flipped.
-fn switch(ui: &mut Ui, t: &Theme, title: &str, desc: &str, on: &mut bool) -> bool {
+pub(super) fn switch(ui: &mut Ui, t: &Theme, title: &str, desc: &str, on: &mut bool) -> bool {
     let top = ui.cursor().min;
     let flipped = toggle_row(ui, t, title, desc, *on).inspect(|v| *on = *v).is_some();
     found(ui, title, Rect::from_min_max(top, pos2(top.x + ui.available_width(), ui.min_rect().bottom())));
@@ -883,6 +885,12 @@ impl RustCord {
         self.open_glass_control(ctx);
     }
 
+    /// Straight to the Profile Builder page (screenshot aid).
+    pub(crate) fn open_glass_bio(&mut self, ctx: &egui::Context) {
+        self.glass.tab = Tab::Bio;
+        self.open_glass_control(ctx);
+    }
+
     /// Pictures dropped while the Profile Studio is open: take the first one as
     /// "find images like this" (crop it into a profile and search for its like).
     /// True when the studio is the one that owns the drop.
@@ -991,7 +999,7 @@ impl RustCord {
                     Tab::Profile => card_preview(&mut ui, &t, &self.glass.look.profile, self.store.me.as_ref(), self.my_palette()),
                     Tab::Mentions => mention_preview(&mut ui, &t, &self.glass.look.mentions),
                     // (These need the room, and set nothing of the look.)
-                    Tab::Studio | Tab::Sound | Tab::Updates => {}
+                    Tab::Studio | Tab::Bio | Tab::Sound | Tab::Updates => {}
                     _ => preview(&mut ui, &t, &self.glass.look),
                 }
             } else {
@@ -1007,7 +1015,7 @@ impl RustCord {
                     self.restart(ctx);
                 }
             }
-            if !matches!(self.glass.tab, Tab::Studio | Tab::Sound | Tab::Updates) {
+            if !matches!(self.glass.tab, Tab::Studio | Tab::Bio | Tab::Sound | Tab::Updates) {
                 ui.add_space(8.0);
                 self.glass_page_reset(&mut ui, &t);
                 ui.add_space(4.0);
@@ -1289,6 +1297,7 @@ impl RustCord {
             }
             Tab::Sound => return self.glass_sound_ui(ui, t),
             Tab::Studio => return self.studio_ui(ui, t),
+            Tab::Bio => return self.glass_bio_ui(ui, t),
             Tab::Updates => return self.glass_updates_ui(ui, t),
             Tab::Profile => {
                 let (put_on, wants) = super::effects::page(ui, t, &mut look.profile.effects, &self.shop, me.as_ref());
