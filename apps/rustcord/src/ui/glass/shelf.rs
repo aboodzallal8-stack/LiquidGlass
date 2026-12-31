@@ -42,12 +42,14 @@ pub enum Place {
     /// AniList, Wallhaven and Openverse, shown here.
     #[default]
     Web,
+    /// The picture channels of the servers you are in.
+    Servers,
     /// A folder of this computer.
     Here,
 }
 
 impl Place {
-    pub const ALL: [(Self, &'static str); 3] = [(Self::Web, "Here"), (Self::Pinterest, "Pinterest"), (Self::Here, "My computer")];
+    pub const ALL: [(Self, &'static str); 4] = [(Self::Web, "Here"), (Self::Servers, "My servers"), (Self::Pinterest, "Pinterest"), (Self::Here, "My computer")];
 }
 
 impl Default for Shelf {

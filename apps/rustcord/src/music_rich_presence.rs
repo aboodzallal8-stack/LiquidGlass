@@ -523,9 +523,9 @@ async fn fetch_cover_archive(state: &mut State, client: &reqwest::Client, kind: 
     found
 }
 
-fn youtube_video_id(link: &str) -> Option<String> {
+pub(crate) fn youtube_video_id(link: &str) -> Option<String> {
     let url = url::Url::parse(link).ok()?;
-    let host = url.host_str()?.trim_start_matches("www.").trim_start_matches("m.");
+    let host = url.host_str()?.trim_start_matches("www.").trim_start_matches("m.").trim_start_matches("music.");
     let is_youtube = matches!(host, "youtube.com" | "youtube-nocookie.com" | "youtu.be");
     if !is_youtube {
         return None;
@@ -537,7 +537,7 @@ fn youtube_video_id(link: &str) -> Option<String> {
     } else {
         let mut segments = url.path().trim_matches('/').split('/');
         match segments.next()? {
-            "embed" | "live" | "v" => segments.next()?.to_string(),
+            "embed" | "live" | "v" | "shorts" => segments.next()?.to_string(),
             other => other.to_string(),
         }
     };

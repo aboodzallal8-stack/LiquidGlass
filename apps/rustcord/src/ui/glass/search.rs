@@ -1,6 +1,6 @@
 /// Every setting by its name, and the page it is on. (`control.rs` includes
 /// this.)
-const SETTINGS: [(&str, Tab); 114] = [
+const SETTINGS: [(&str, Tab); 115] = [
     ("How they look", Tab::Shapes),
     ("Fall like shooting stars", Tab::Shapes),
     ("Features", Tab::Overview),
@@ -52,6 +52,7 @@ const SETTINGS: [(&str, Tab); 114] = [
     ("Speaking", Tab::Calls),
     ("Colour of talking and of the call", Tab::Calls),
     ("Emoji around who talks", Tab::Calls),
+    ("Words when somebody talks", Tab::Calls),
     ("Background", Tab::Calls),
     ("Call background", Tab::Calls),
     ("Glass in calls", Tab::Calls),

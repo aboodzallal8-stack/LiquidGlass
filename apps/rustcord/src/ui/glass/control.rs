@@ -128,7 +128,7 @@ fn reset_page(look: &mut Look, tab: Tab, part: Part) {
         Tab::Motion => back!(speed, magnetic, morph, pages, floating),
         Tab::Calls => {
             part_back(look, Part::Calls);
-            back!(tiles, tile_colors, tile_strength, people, speaks, speaking, speaks_with, speaks_size, speaks_speed, speaks_stickers, speaks_dance, call_scene, calls);
+            back!(tiles, tile_colors, tile_strength, people, speaks, speaking, speaks_with, speaks_size, speaks_speed, speaks_stickers, speaks_dance, speaks_words, call_scene, calls);
         }
         Tab::Profile => back!(profile),
         Tab::Bio => back!(bio),
@@ -528,6 +528,59 @@ fn sticker_chips(ui: &mut Ui, t: &Theme, picked: &mut BTreeSet<String>) -> bool 
         }
     });
     before != picked.len()
+}
+
+/// Words to add with a press.
+pub(super) const WORDS: [&str; 12] = ["{name} is talking", "Listen!", "🔥 On fire", "👑 The boss speaks", "🎤 Live now", "😂 Here we go again", "🤫 Quiet, {name} is talking", "💬 Blah blah blah", "⚡ Pro player", "🎮 In the zone", "❤️ Love this voice", "👀 Wait, what?"];
+
+/// A small button with emoji in its words, which `Button` doesn't draw.
+fn word_chip(ui: &mut Ui, t: &Theme, text: &str, on: bool) -> egui::Response {
+    let font = crate::style::medium(13.0);
+    let (rect, r) = ui.allocate_exact_size(vec2(crate::ui::text_emoji_width(ui, text, &font) + 24.0, 30.0), Sense::click());
+    let back = if on { t.accent } else if r.hovered() { t.bg_selected } else { t.bg_hover };
+    ui.painter().rect_filled(rect, 9.0, back);
+    crate::ui::paint_text_emoji(ui, ui.painter(), rect.left_center() + vec2(12.0, 0.0), text, font, if on { Color32::WHITE } else { t.header_primary });
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// What is written over who talks: your own words and ready ones.
+fn words_ui(ui: &mut Ui, t: &Theme, words: &mut Vec<String>) -> bool {
+    let before = words.clone();
+    subheading(ui, t, "Words when somebody talks");
+    note(ui, t, "They come up over whoever talks in a call, another each time. Write {name} where their name goes. Only you see them.");
+    ui.add_space(6.0);
+    let id = egui::Id::new("glass_words_new");
+    let mut new = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let r = ui.add(egui::TextEdit::singleline(&mut new).id(id.with("text")).hint_text(tr("Your own words")).desired_width(280.0).char_limit(Look::LONGEST_WORDS).margin(vec2(10.0, 8.0)));
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let there = !new.trim().is_empty() && words.len() < Look::MOST_WORDS;
+        if (Button::primary("Add").size(Size::Sm).enabled(there).show(ui, t).clicked() || enter) && there {
+            words.push(std::mem::take(&mut new).trim().to_owned());
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, new));
+    let mut gone = None;
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for (i, w) in words.iter().enumerate() {
+            if word_chip(ui, t, &format!("{}  ✕", tr(w)), true).on_hover_text(tr("Remove")).clicked() {
+                gone = Some(i);
+            }
+        }
+        for w in WORDS.iter().filter(|w| before.len() < Look::MOST_WORDS && !before.iter().any(|b| b == *w)) {
+            if word_chip(ui, t, &format!("+  {}", tr(w)), false).clicked() {
+                words.push((*w).to_owned());
+            }
+        }
+    });
+    if let Some(i) = gone {
+        words.remove(i);
+    }
+    *words != before
 }
 
 /// The ways to show who talks, each as it looks. The one picked, if another.
@@ -1258,6 +1311,7 @@ impl RustCord {
                 note(ui, t, "Menus and dialogs open and close on springs at the speed above. Reduced Motion and \"Open and close animations\" (Settings → Accessibility) switch motion off here too.");
             }
             Tab::Calls => {
+                changed |= words_ui(ui, t, &mut look.speaks_words);
                 subheading(ui, t, "Colour of people's tiles");
                 if let Some(tiles) = choice(ui, t, &Tiles::ALL, look.tiles) {
                     look.tiles = tiles;

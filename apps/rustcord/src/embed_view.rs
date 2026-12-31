@@ -32,6 +32,10 @@ pub const KEEP_WARM: Duration = Duration::from_secs(15);
 /// What the chat asked to play: (message, embed index).
 pub type Key = (Id, usize);
 
+/// Your profile's song, which is in no channel: its player belongs to the
+/// profile and goes when that is closed.
+pub const SONG: Key = (Id(0), 0);
+
 pub enum Event {
     /// The player went full screen (or left it).
     Fullscreen(bool),

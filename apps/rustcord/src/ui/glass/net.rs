@@ -34,6 +34,9 @@ pub enum Job {
     Real(String),
     /// Songs whose name is like this (iTunes Search).
     Songs(String),
+    /// Half a minute of the song that is called this: all there are, so that
+    /// one that doesn't play has another (iTunes, then Deezer).
+    Clip { words: String, title: String },
     /// What a picture of yours (a small JPEG) is of.
     Look(std::sync::Arc<[u8]>),
     /// The model that sees that (see `eyes.rs`).
@@ -233,6 +236,37 @@ async fn songs(client: &reqwest::Client, words: &str) -> Result<Vec<Song>, Strin
     Ok(found)
 }
 
+async fn clips(client: &reqwest::Client, words: &str, title: &str) -> Result<Vec<Song>, String> {
+    let ask = |w: &str| [("term", w.to_owned()), ("media", "music".into()), ("entity", "song".into()), ("limit", "12".into())];
+    let mut found = Vec::new();
+    let mut error = None;
+    // (By its name alone too: a video's channel isn't always who sings.)
+    for term in [words, title] {
+        let asked = ask(term);
+        let asked: Vec<(&str, &str)> = asked.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        match apple(client, "search", &asked).await {
+            Ok(more) => found.extend(more),
+            Err(e) => error = Some(e),
+        }
+        if let Ok(url) = reqwest::Url::parse_with_params("https://api.deezer.com/search", [("q", term), ("limit", "12")]) {
+            let v = read(get(client, url.as_str()), MOST_JSON, |_| {}).await.ok().and_then(|b| serde_json::from_slice(&b).ok());
+            found.extend(from_deezer(&v.unwrap_or_default()));
+        }
+        if words == title {
+            break;
+        }
+    }
+    match error {
+        Some(e) if found.is_empty() => Err(e),
+        _ => Ok(found),
+    }
+}
+
+fn from_deezer(v: &Value) -> Vec<Song> {
+    let of = |r: &Value| Some(Song { title: r["title"].as_str()?.to_owned(), artist: r["artist"]["name"].as_str().unwrap_or_default().to_owned(), art: https(&r["album"]["cover_big"]).unwrap_or_default(), preview: https(&r["preview"]).unwrap_or_default() });
+    v["data"].as_array().into_iter().flatten().filter_map(of).collect()
+}
+
 async fn apple(client: &reqwest::Client, what: &str, asked: &[(&str, &str)]) -> Result<Vec<Song>, String> {
     let url = reqwest::Url::parse_with_params(&format!("https://itunes.apple.com/{what}"), asked).map_err(|_| "bad search".to_owned())?;
     let v: Value = serde_json::from_slice(&read(get(client, url.as_str()), MOST_JSON, |_| {}).await?).map_err(|_| "its answer can't be read".to_owned())?;
@@ -403,6 +437,7 @@ pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
             Job::Whole(url) => Answer::Whole { result: picture(&client, &url, 30).await, url },
             Job::Link(url) => Answer::Whole { result: linked(&client, &url).await, url },
             Job::Real(url) => Answer::Real { result: real(&client, &url).await, url },
+            Job::Clip { words, title } => Answer::Songs { result: clips(&client, &words, &title).await, query: words },
             Job::Songs(query) => Answer::Songs { result: songs(&client, &query).await, query },
             Job::Board { app, user, key, data } => Answer::Board(board(&client, &app, user, &key, &data).await),
             Job::Update(step) => return super::updates::run(&client, step, &em).await,

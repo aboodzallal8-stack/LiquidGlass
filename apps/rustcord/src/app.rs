@@ -2455,12 +2455,16 @@ impl RustCord {
                     if self.audio.waiting_for.as_deref() == Some(url.as_str()) {
                         if let Err(e) = self.audio.start(&url, bytes) {
                             self.toast(e, true);
+                            self.bio_song_gone(&url);
                         }
                     }
                 }
                 Err(e) => {
                     self.audio.waiting_for = None;
-                    self.bio_song_gone(&url);
+                    // (Gone from there, not only out of reach.)
+                    if e.contains("status") {
+                        self.bio_song_gone(&url);
+                    }
                     self.toast(crate::i18n::trf("Couldn't download the file: {e}", &[("e", &e)]), true);
                 }
             },
@@ -6607,14 +6611,14 @@ impl RustCord {
             // (It is laid out already, for the picture before.)
             ctx.request_repaint();
         }
-        use crate::embed_view::{EmbedView, KEEP_WARM};
+        use crate::embed_view::{EmbedView, KEEP_WARM, SONG};
         let here = self.current_channel;
         // Leaving the channel lets the player's webview go, playing or only
         // made ready: it holds memory and its WebView2 processes. Otherwise
         // an idle one is kept (hidden) a little for the next play, since
         // building one is what makes a player slow to start; pointing at a
         // play button again keeps it longer.
-        if self.embed_view.as_ref().is_some_and(|v| Some(v.channel) != here) {
+        if self.embed_view.as_ref().is_some_and(|v| Some(v.channel) != here && v.channel != SONG.0) {
             log::info!("embed player: webview closed (left the channel)");
             self.embed_view = None;
         }
@@ -6633,7 +6637,7 @@ impl RustCord {
             Some(idle) => ctx.request_repaint_after(KEEP_WARM - idle),
             None => {}
         }
-        if self.embed_request.as_ref().is_some_and(|r| Some(r.channel) != here || r.at.elapsed() > Duration::from_secs(3)) {
+        if self.embed_request.as_ref().is_some_and(|r| (Some(r.channel) != here && r.key != SONG) || r.at.elapsed() > Duration::from_secs(3)) {
             self.embed_request = None;
         }
         let place: Option<PlayerPlace> = ctx.data(|d| d.get_temp(egui::Id::new("embed_view_place"))).filter(|p: &PlayerPlace| p.pass == pass);
@@ -6664,9 +6668,24 @@ impl RustCord {
                 log::info!("embed player: loading {} ms after the click ({} ms in a {} webview)", req.at.elapsed().as_millis(), t.elapsed().as_millis(), if reused { "kept" } else { "new" });
                 if let Err(e) = result {
                     log::warn!("embed player: {e}");
+                    let song = req.key == SONG;
                     self.toast(e, true);
+                    if song {
+                        self.bio_no_player();
+                    }
                 }
                 self.embed_request = None;
+            }
+        }
+        // The song's player is heard only while the profile is open.
+        if let Some(v) = self.embed_view.as_mut().filter(|v| v.playing.is_some_and(|p| p.0 == SONG)) {
+            let seen = egui::Id::new("song_player_seen");
+            if place.is_some_and(|p| p.key == SONG) {
+                ctx.data_mut(|d| d.insert_temp(seen, now));
+            } else if ctx.data(|d| d.get_temp::<f64>(seen)).is_none_or(|at| now - at > 1.0) {
+                v.stop();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(300));
             }
         }
         let mut open = Vec::new();
@@ -6774,6 +6793,7 @@ impl eframe::App for RustCord {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
         self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
+        self.store.set_no_bot_dms(self.rencord.enabled(rencord::plugins::no_bot_dms::ID).is_some());
         self.usrbg_tick();
         if !self.corners_rounded {
             self.corners_rounded = true;

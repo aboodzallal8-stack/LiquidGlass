@@ -59,6 +59,9 @@ pub struct Set {
     /// Other banners of the same shows.
     #[serde(skip)]
     pub(super) options: Vec<Pic>,
+    /// What was written with it, and the channel it was sent in.
+    #[serde(skip)]
+    pub(super) said: String,
 }
 
 impl Set {
@@ -171,6 +174,8 @@ pub struct Studio {
     /// The one that is asked now, and how many more this time.
     reading: Option<usize>,
     left: usize,
+    /// What is looked for in them, and what that is among pictures.
+    sought: Option<(String, Option<Gist>)>,
 }
 
 /// A channel of a server you are in, read from its newest message back.
@@ -193,6 +198,10 @@ const KEEP_ANSWERS: Duration = Duration::from_secs(600);
 const MOST_PICTURES: usize = 260;
 /// How often "More pictures" gives more.
 const MOST_PAGES: u8 = 12;
+/// Pictures of your servers that are looked at for what was typed, and banners
+/// of theirs kept to go with pictures.
+const MOST_SOUGHT: usize = 180;
+const MOST_BANNERS: usize = 60;
 
 /// What a list is of.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -316,7 +325,7 @@ fn from_anilist(v: &Value) -> Vec<Set> {
         let Some(avatar) = person(c, if from.is_empty() { &name } else { &from }) else { continue };
         let options: Vec<Pic> = shows.iter().filter(|m| m["isAdult"] != true).filter_map(|m| banner(m)).collect();
         let banner = options.first().cloned();
-        sets.push(Set { chosen: false, options, tags: [name.clone(), from, "anime".into()].into_iter().filter(|t| !t.is_empty()).collect(), name, avatar: Some(avatar), banner });
+        sets.push(Set { chosen: false, said: String::new(), options, tags: [name.clone(), from, "anime".into()].into_iter().filter(|t| !t.is_empty()).collect(), name, avatar: Some(avatar), banner });
     }
     for m in v["data"]["shows"]["media"].as_array().into_iter().flatten().filter(|m| m["isAdult"] != true) {
         let who = &m["characters"]["nodes"][0];
@@ -668,7 +677,15 @@ impl Studio {
             }
             Place::Web => self.by_name(typed),
             Place::Here => self.begin("Pictures on this computer", Asked::Folder),
+            Place::Servers => self.from_servers(typed),
         }
+    }
+
+    /// Profiles sent in your servers: all, or those like what was typed first.
+    fn from_servers(&mut self, typed: &str) -> Vec<Job> {
+        let typed = typed.trim().to_lowercase();
+        self.sought = (!typed.is_empty()).then(|| (typed.clone(), eyes::meant(&typed)));
+        self.begin("Profiles from my servers", Asked::Servers)
     }
 
     /// The page of the list that is next.
@@ -726,7 +743,8 @@ impl Studio {
             }
             Asked::Mine { banners } => self.ask_like_mine(banners, &mut jobs),
             Asked::Servers => {
-                self.left = ROOMS;
+                // (A search looks further back.)
+                self.left = if self.sought.is_some() { ROOMS * 2 } else { ROOMS };
                 self.ask_wallhaven(&mut jobs, "pool", "anime", None);
             }
             Asked::Folder => {
@@ -892,8 +910,15 @@ impl Studio {
                 room.before = super::bio::oldest_of(messages);
                 room.done = messages.len() < 100 || room.before.is_none();
                 let mut new = sent_sets(messages, &format!("# {}", room.name));
-                new.retain(|s| !self.found.iter().any(|o| o.same(s)));
+                // (One that got a banner here since is the same still.)
+                new.retain(|s| !self.found.iter().any(|o| o.same(s) || s.banner.is_none() && o.avatar == s.avatar));
+                // Banners sent alone are there for pictures sent alone.
+                let loose: Vec<Pic> = new.iter().filter(|s| s.avatar.is_none()).filter_map(|s| s.banner.clone()).filter(|b| !self.pool.contains(b)).collect();
+                let room = MOST_BANNERS.saturating_sub(self.pool.iter().filter(|p| p.full.contains(".discordapp.")).count());
+                self.pool.splice(0..0, loose.into_iter().take(room));
                 self.found.extend(new);
+                // Whole profiles, then those that match, then single pictures.
+                self.found.sort_by_key(kind_of);
             }
             // (One that can't be read isn't asked again.)
             Err(e) => {
@@ -901,6 +926,53 @@ impl Studio {
                 self.errors.push(format!("# {}: {}", room.name, tr(&e)));
             }
         }
+    }
+
+    /// A picture that was sent alone gets the banner nearest to it, in colour and
+    /// in what is on it, of those sent in the same servers. Never its own copy.
+    fn pair_up(&mut self) {
+        if self.asked != Asked::Servers || self.reading.is_some() || self.left > 0 || !self.waiting.is_empty() || !self.pool.iter().all(|p| self.known(p)) {
+            return;
+        }
+        let mut worn: HashMap<String, usize> = HashMap::new();
+        for b in self.found.iter().filter_map(|s| s.banner.as_ref()) {
+            *worn.entry(b.full.clone()).or_default() += 1;
+        }
+        for i in 0..self.found.len() {
+            let set = &self.found[i];
+            let Some(avatar) = set.avatar.as_ref().filter(|a| set.banner.is_none() && set.options.is_empty() && self.known(a)) else { continue };
+            let Some(colours) = self.colours(avatar) else { continue };
+            let sense = self.senses.get(&avatar.thumb).and_then(Option::as_ref);
+            let mut near: Vec<(f64, &Pic)> = self.pool.iter().filter_map(|p| {
+                // (One of the servers' own rather than a stranger; and not one banner for all.)
+                let less = if p.full.contains(".discordapp.") { 0.0 } else { 0.25 } + 0.2 * worn.get(&p.full).map_or(0.0, |n| *n as f64);
+                Some((crate::palette::apart(colours, self.colours(p)?) + self.unlike(sense, p) + less, p))
+            }).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let options: Vec<Pic> = near.into_iter().take(12).map(|n| n.1.clone()).collect();
+            let Some(first) = options.first().cloned() else { continue };
+            *worn.entry(first.full.clone()).or_default() += 1;
+            let set = &mut self.found[i];
+            if set.name == "Picture" {
+                set.name = "Picture with a banner like it".to_owned();
+            }
+            (set.banner, set.options) = (Some(first), options);
+        }
+    }
+
+    /// The found ones in the order of what was typed, once all were seen.
+    fn sift(&mut self) {
+        let Some((typed, meant)) = self.sought.clone().filter(|_| self.asked == Asked::Servers && !self.settled) else { return };
+        if self.reading.is_some() || self.left > 0 || self.found.is_empty() || !self.found.iter().take(MOST_SOUGHT).all(|s| self.main(s).is_none_or(|p| self.known(p))) {
+            return;
+        }
+        self.settled = true;
+        let mut all: Vec<(f32, Set)> = std::mem::take(&mut self.found).into_iter().map(|s| {
+            let sense = self.main(&s).and_then(|p| self.senses.get(&p.thumb)).and_then(Option::as_ref);
+            (sought_by(&s.said, &typed) + sense.zip(meant.as_ref()).map_or(0.0, |(a, b)| 3.0 * eyes::alike(a, b)), s)
+        }).collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        self.found = all.into_iter().map(|s| s.1).collect();
     }
 
     fn colours(&self, pic: &Pic) -> Option<Scheme> {
@@ -946,7 +1018,9 @@ impl Studio {
     fn wanted(&self, list: &[Set]) -> Vec<String> {
         let ranking = self.near.is_some() && !self.settled && self.view == View::Found;
         let mains = list.iter().filter(|_| ranking).filter_map(|s| self.main(s));
-        mains.chain(&self.pool).map(|p| p.thumb.clone()).collect()
+        let sought = self.asked == Asked::Servers && self.sought.is_some() && !self.settled && self.view == View::Found;
+        let sought = list.iter().take(MOST_SOUGHT).filter(|_| sought).filter_map(|s| self.main(s));
+        mains.chain(sought).chain(&self.pool).map(|p| p.thumb.clone()).collect()
     }
 
     /// Once every picture is here (or won't be), the nearest in colour come
@@ -997,7 +1071,7 @@ impl Studio {
         options.sort_by(|a, b| score(a).total_cmp(&score(b)));
         options.truncate(12);
         let banner = options.first().cloned();
-        Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), avatar: None, chosen: true, banner, options })
+        Some(Set { name: "Your picture".to_owned(), tags: mine.words.iter().map(|w| (*w).to_owned()).collect(), avatar: None, chosen: true, banner, options, said: String::new() })
     }
 
     /// A picture of yours: it is looked at first, if it can be, then a set is
@@ -1332,7 +1406,8 @@ impl RustCord {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let small = small_button;
             if (if studio.asked == Asked::Servers { Button::primary("From my servers").size(Size::Sm) } else { small("From my servers") }).show(ui, t).on_hover_text(tr("Profiles people sent in the picture channels of the servers you are in: a picture with its banner, or pictures that match.")).clicked() {
-                jobs.extend(studio.begin("Profiles from my servers", Asked::Servers));
+                let typed = studio.typed.clone();
+                jobs.extend(studio.from_servers(&typed));
             }
             if small("Recommended for you").show(ui, t).clicked() {
                 jobs.extend(studio.begin("Recommended for you", Asked::Recommended));
@@ -1444,6 +1519,8 @@ impl RustCord {
         }
         studio.rough();
         studio.settle();
+        studio.sift();
+        studio.pair_up();
         subheading(ui, t, "Your taste");
         let mut personal = shelf::get(|s| s.personal);
         if let Some(on) = crate::ui::settings::toggle_row(ui, t, "Learn what I like", "What you search for and save decides what is recommended. It stays on this computer.", personal) {
@@ -1484,6 +1561,49 @@ fn unnamed(file: &str) -> bool {
     matches!(name, "image" | "unknown" | "IMG" | "image0" | "image1" | "images" | "SPOILER_image" | "download")
 }
 
+/// The pictures of a message, and what was written with them.
+type Post = (Vec<super::bio::Found>, String);
+
+fn is_wide(f: &super::bio::Found) -> bool {
+    f.size[0] as f32 >= f.size[1] as f32 * 1.7
+}
+
+fn kind_of(s: &Set) -> usize {
+    ["Picture and banner", "Matching pictures", "Picture with a banner like it", "Picture"].iter().position(|n| *n == s.name).unwrap_or(4)
+}
+
+/// How many of the words typed were said with a picture.
+fn sought_by(said: &str, typed: &str) -> f32 {
+    typed.split_whitespace().filter(|w| w.chars().count() > 1 && said.contains(w)).count() as f32
+}
+
+/// The messages of somebody who fills a channel: what is in one belongs
+/// together, and a picture and a banner that were sent by turns do.
+fn paired(run: Vec<Post>) -> Vec<Post> {
+    // (Some: only wide ones, or none that is.)
+    let kind = |p: &Post| {
+        let wide = p.0.iter().filter(|f| is_wide(f)).count();
+        (wide == 0 || wide == p.0.len()).then_some(wide > 0)
+    };
+    let kinds: Vec<Option<bool>> = run.iter().map(kind).collect();
+    let mut run: Vec<Option<Post>> = run.into_iter().map(Some).collect();
+    let mut posts = Vec::new();
+    let mut whole = true;
+    for i in 0..run.len() {
+        let Some(mut post) = run[i].take() else { continue };
+        let next = kinds.get(i + 1).copied().flatten();
+        // By turns: the one before was whole too, and what comes after isn't of the next one's kind.
+        let turns = whole && kinds[i].zip(next).is_some_and(|(a, b)| a != b) && kinds.get(i + 2).copied().flatten() != next;
+        if let Some(other) = run.get_mut(i + 1).filter(|_| turns).and_then(Option::take) {
+            post.0.extend(other.0);
+            post.1.push_str(&other.1);
+        }
+        whole = turns || kinds[i].is_none();
+        posts.push(post);
+    }
+    posts
+}
+
 /// Profiles sent in a channel. What one person sends in a row belongs
 /// together: a square picture and a wide one are an avatar with its banner,
 /// several square ones match each other.
@@ -1495,31 +1615,45 @@ fn sent_sets(messages: &[Value], credit: &str) -> Vec<Set> {
     let all: Vec<_> = messages.iter().map(|m| super::bio::pictures_of(m).into_iter().filter(|p| !p.full.contains(".mp4") && p.size[0] < p.size[1] * 7 / 2).collect::<Vec<_>>()).collect();
     all.iter().flatten().filter(|p| !unnamed(&same(p).0)).for_each(|p| *often.entry(same(p)).or_default() += 1);
     // (Newest first, as Discord gives them: turned round.)
-    let mut runs: Vec<(&str, Vec<Vec<super::bio::Found>>)> = Vec::new();
+    let mut runs: Vec<(&str, Vec<Post>)> = Vec::new();
     for (m, mut pictures) in messages.iter().zip(all).rev() {
         let by = m["author"]["id"].as_str().unwrap_or_default();
         pictures.retain(|p| often.get(&same(p)).is_none_or(|n| *n == 1));
+        if pictures.is_empty() {
+            continue;
+        }
+        let post = (pictures, format!("{} {credit} ", m["content"].as_str().unwrap_or_default()).to_lowercase());
         match runs.last_mut().filter(|r| r.0 == by && !by.is_empty()) {
-            Some(r) => r.1.push(pictures),
-            None => runs.push((by, vec![pictures])),
+            Some(r) => r.1.push(post),
+            None => runs.push((by, vec![post])),
         }
     }
-    // Who sends many in a row fills the channel: only what is in one message belongs together then.
-    let posts = runs.into_iter().flat_map(|(by, run)| if run.iter().map(Vec::len).sum::<usize>() > 4 { run.into_iter().map(|p| (by, p)).collect() } else { vec![(by, run.concat())] }).collect::<Vec<_>>();
+    let mut posts = Vec::new();
+    for (by, run) in runs {
+        if run.iter().map(|p| p.0.len()).sum::<usize>() > 4 {
+            posts.extend(paired(run).into_iter().map(|p| (by, p)));
+        } else {
+            posts.push((by, run.into_iter().fold((Vec::new(), String::new()), |mut all, (pictures, said)| {
+                all.0.extend(pictures);
+                all.1.push_str(&said);
+                all
+            })));
+        }
+    }
     let mut sets = Vec::new();
-    for (_, pictures) in posts.into_iter().rev() {
+    for (_, (pictures, said)) in posts.into_iter().rev() {
         let pic = |f: &super::bio::Found| Pic { thumb: f.thumb.clone(), full: f.full.clone(), page: String::new(), credit: credit.to_owned() };
-        let (wide, rest): (Vec<_>, Vec<_>) = pictures.iter().partition(|f| f.size[0] as f32 >= f.size[1] as f32 * 1.7);
+        let (wide, rest): (Vec<_>, Vec<_>) = pictures.iter().partition(|f| is_wide(f));
         let square: Vec<_> = rest.into_iter().filter(|f| (0.75..1.34).contains(&(f.size[0] as f32 / f.size[1] as f32))).collect();
         let name = if !square.is_empty() && !wide.is_empty() { "Picture and banner" } else if square.len() > 1 { "Matching pictures" } else if square.is_empty() { "Banner" } else { "Picture" };
         for i in 0..square.len().max(wide.len()) {
             // (Two of a pair may have one banner, and the other way round.)
             let of = |all: &[&super::bio::Found]| (!all.is_empty()).then(|| pic(all[i % all.len()]));
-            sets.push(Set { name: name.to_owned(), avatar: of(&square), banner: of(&wide), ..Set::default() });
+            sets.push(Set { name: name.to_owned(), avatar: of(&square), banner: of(&wide), said: said.clone(), ..Set::default() });
         }
     }
     // Whole profiles, then those that match, then single pictures.
-    sets.sort_by_key(|s| ["Picture and banner", "Matching pictures", "Picture", "Banner"].iter().position(|n| *n == s.name));
+    sets.sort_by_key(kind_of);
     sets
 }
 
@@ -1618,6 +1752,10 @@ fn place_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio) -> Vec<Job> {
             if b.size(Size::Sm).show(ui, t).clicked() {
                 place = one;
                 shelf::edit(|s| s.place = one);
+                if one == Place::Servers {
+                    let typed = studio.typed.clone();
+                    jobs.extend(studio.from_servers(&typed));
+                }
                 if one == Place::Here && studio.sees && studio.folder.is_none() {
                     folder = last.clone().filter(|f| f.is_dir());
                 }
@@ -1693,19 +1831,10 @@ fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set, wanted: &mut Vec<Str
     p.rect_filled(rect, 12.0, dark.lerp_to_gamma(main, if r.hovered() { 0.34 } else { 0.22 }));
     let top = rect.with_max_y(rect.top() + 78.0);
     let corners = egui::Rounding { nw: 12.0, ne: 12.0, sw: 0.0, se: 0.0 };
-    // A distinct banner that goes with the avatar (its show, or the nearest match)
-    // is shown and cropped wide; only a set with none falls back to a banner made
-    // of the avatar, so it is never a stranger pasted on, nor the same picture twice.
-    let made = match avatar {
-        Some(Shown::Here { made, .. }) => Some((made.id(), [340, 120])),
-        _ => mine.map(|m| (m.made.id(), [340, 120])),
-    };
+    // (Without a banner its colours stand there, never the same picture again.)
     match banner {
         Some(Shown::Here { texture, size, .. }) => cover(ui, top, corners, texture.id(), *size, false),
-        _ => match made {
-            Some((id, size)) => cover(ui, top, corners, id, size, false),
-            None => drop(p.rect_filled(top, corners, main.gamma_multiply(0.8))),
-        },
+        _ => drop(p.add(super::blend(top, corners, [main, second], vec2(1.0, 0.4)))),
     }
     let av = Rect::from_center_size(pos2(rect.left() + 46.0, top.bottom()), vec2(64.0, 64.0));
     match (avatar, &set.avatar) {
@@ -1917,6 +2046,19 @@ mod tests {
         let sets = sent_sets(&many, "# pfp");
         assert_eq!(sets.iter().map(|s| (of(&s.avatar), of(&s.banner))).collect::<Vec<_>>()[..2], [(some("a.png"), some("b.png")), (some("p0.png"), None)]);
         assert_eq!(sets.len(), 7);
+    }
+
+    #[test]
+    fn a_picture_and_a_banner_sent_by_turns_belong_together() {
+        let post = |names: &str| (names.chars().map(|c| super::super::bio::Found { thumb: c.to_string(), full: c.to_string(), size: if c.is_uppercase() { [600, 240] } else { [500, 500] } }).collect::<Vec<_>>(), String::new());
+        let of = |run: &[&str]| paired(run.iter().map(|n| post(n)).collect()).into_iter().map(|p| p.0.iter().map(|f| f.full.as_str()).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(of(&["a", "A", "b", "B", "c", "C"]), ["aA", "bB", "cC"]);
+        assert_eq!(of(&["A", "a", "B", "b"]), ["Aa", "Bb"]);
+        assert_eq!(of(&["aA", "bB", "c"]), ["aA", "bB", "c"]);
+        // Not by turns: which goes with which isn't known.
+        assert_eq!(of(&["a", "b", "A", "B"]), ["a", "b", "A", "B"]);
+        assert_eq!(of(&["a", "b", "c"]), ["a", "b", "c"]);
+        assert_eq!((sought_by("dark anime girl # pfp", "anime girl"), sought_by("cat", "anime girl")), (2.0, 0.0));
     }
 
     #[test]

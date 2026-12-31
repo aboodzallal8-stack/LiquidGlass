@@ -302,6 +302,23 @@ fn paint_embed_bar(p: &egui::Painter, card: Rect, radius: f32, outline: f32, col
     p.with_clip_rect(strip).rect_filled(shape, if opaque { radius + outline } else { radius }, colour);
 }
 
+/// Tell the app where this frame's player box is (it moves the webview
+/// there after the frame), and whether anything is drawn over it.
+pub(in crate::ui) fn report_player(ui: &Ui, key: crate::embed_view::Key, rect: Rect, rounding: f32) {
+    let on_top = [rect.center(), rect.left_top() + vec2(2.0, 2.0), rect.right_bottom() - vec2(2.0, 2.0)]
+        .iter()
+        .all(|p| !ui.clip_rect().contains(*p) || ui.ctx().layer_id_at(*p).map_or(true, |l| l == ui.layer_id()));
+    let place = crate::app::PlayerPlace { key, rect, clip: ui.clip_rect(), on_top, rounding, pass: ui.ctx().cumulative_pass_nr() };
+    let id = egui::Id::new("embed_view_place");
+    // The same message can be in the search results and the chat: the box
+    // that shows keeps the player from one scrolled out of view.
+    let seen = |p: &crate::app::PlayerPlace| p.on_top && crate::embed_view::EmbedView::in_view(p.rect, p.clip);
+    let kept = ui.ctx().data(|d| d.get_temp::<crate::app::PlayerPlace>(id)).is_some_and(|p| p.pass == place.pass && p.key == key && seen(&p));
+    if !kept || seen(&place) {
+        ui.ctx().data_mut(|d| d.insert_temp(id, place));
+    }
+}
+
 impl RustCord {
     /// All of a message's embeds, below its text.
     pub(super) fn embeds_ui(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<UiAction>) {
@@ -517,7 +534,7 @@ impl RustCord {
         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
         if self.embed_playing(key) {
-            self.report_player(ui, key, rect, rounding);
+            report_player(ui, key, rect, rounding);
             return;
         }
         if let Some(p) = parts.poster.as_ref().filter(|_| !super::vencord_extras::cover_blurred(ui, rect, rounding, None)) {
@@ -534,25 +551,8 @@ impl RustCord {
     }
 
     /// Is the provider's player open (or opening) for this embed?
-    fn embed_playing(&self, key: crate::embed_view::Key) -> bool {
+    pub(in crate::ui) fn embed_playing(&self, key: crate::embed_view::Key) -> bool {
         self.embed_view.as_ref().is_some_and(|v| v.playing.is_some_and(|(k, _)| k == key)) ||self.embed_request.as_ref().is_some_and(|r| r.key == key)
-    }
-
-    /// Tell the app where this frame's player box is (it moves the webview
-    /// there after the frame), and whether anything is drawn over it.
-    fn report_player(&self, ui: &Ui, key: crate::embed_view::Key, rect: Rect, rounding: f32) {
-        let on_top = [rect.center(), rect.left_top() + vec2(2.0, 2.0), rect.right_bottom() - vec2(2.0, 2.0)]
-            .iter()
-            .all(|p| !ui.clip_rect().contains(*p) || ui.ctx().layer_id_at(*p).map_or(true, |l| l == ui.layer_id()));
-        let place = crate::app::PlayerPlace { key, rect, clip: ui.clip_rect(), on_top, rounding, pass: ui.ctx().cumulative_pass_nr() };
-        let id = egui::Id::new("embed_view_place");
-        // The same message can be in the search results and the chat: the box
-        // that shows keeps the player from one scrolled out of view.
-        let seen = |p: &crate::app::PlayerPlace| p.on_top && crate::embed_view::EmbedView::in_view(p.rect, p.clip);
-        let kept = ui.ctx().data(|d| d.get_temp::<crate::app::PlayerPlace>(id)).is_some_and(|p| p.pass == place.pass && p.key == key && seen(&p));
-        if !kept || seen(&place) {
-            ui.ctx().data_mut(|d| d.insert_temp(id, place));
-        }
     }
 
     /// A Spotify / Apple Music link: a card the size of the service's player
@@ -567,7 +567,7 @@ impl RustCord {
         if self.embed_playing(key) {
             // Under the player, its smooth corners in its colours.
             ui.painter().rect_filled(rect, rounding, self.spotify_card_background(&src).unwrap_or(bg));
-            self.report_player(ui, key, rect, rounding);
+            report_player(ui, key, rect, rounding);
             return;
         }
         ui.painter().rect_filled(rect, rounding, bg);

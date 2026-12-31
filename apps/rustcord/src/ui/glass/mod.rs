@@ -260,7 +260,68 @@ pub fn around(p: &egui::Painter, av: Rect, strength: f32) {
     }
 }
 
-/// The same, in the way `speaks`.
+/// Which of `count` words comes up: another each time somebody starts to talk
+/// after a pause, and they stay a moment after. `now` in seconds.
+#[derive(Clone, Copy, Default)]
+struct Saying {
+    turn: usize,
+    last: Option<f64>,
+}
+
+impl Saying {
+    const PAUSE: f64 = 2.5;
+    const STAYS: f64 = 1.2;
+
+    /// Whether they are up now.
+    fn hear(&mut self, talks: bool, now: f64) -> bool {
+        if talks {
+            if self.last.is_some_and(|l| now - l > Self::PAUSE) {
+                self.turn += 1;
+            }
+            self.last = Some(now);
+        }
+        self.last.is_some_and(|l| now - l < Self::STAYS)
+    }
+}
+
+/// Your words over the picture `av` of `person`, within `within`, while they talk.
+pub fn says(ui: &egui::Ui, within: Rect, av: Rect, person: u64, name: &str, talks: bool) {
+    if !active() {
+        return;
+    }
+    let words = STATE.with_borrow(|s| s.look.speaks_words.clone());
+    if words.is_empty() {
+        return;
+    }
+    let (ctx, id) = (ui.ctx().clone(), egui::Id::new(("glass_says", person)));
+    let now = ctx.input(|i| i.time);
+    let mut saying = ctx.data(|d| d.get_temp::<Saying>(id)).unwrap_or_default();
+    let up = saying.hear(talks, now);
+    ctx.data_mut(|d| d.insert_temp(id, saying));
+    if up {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    let moves = !super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed);
+    let s = ctx.animate_bool_with_time(id.with("up"), up, if moves { 0.22 } else { 0.0 });
+    if s <= 0.0 {
+        return;
+    }
+    let text = crate::i18n::tr(&words[(person as usize).wrapping_add(saying.turn) % words.len()]).replace("{name}", name);
+    let font = crate::style::medium(14.0);
+    let text = super::elide_text_emoji(ui, &text, &font, (within.width() - 40.0).clamp(40.0, 260.0));
+    let wide = super::text_emoji_width(ui, &text, &font);
+    let size = vec2(wide + 24.0, 30.0);
+    // Over their head, or as near to it as there is room.
+    let middle = pos2(av.center().x, (av.top() - 24.0 - 5.0 * s).max(within.top() + 6.0 + size.y / 2.0));
+    let r = Rect::from_center_size(middle, size * (0.8 + 0.2 * s));
+    let p = ui.painter().with_clip_rect(within.expand(2.0).intersect(ui.clip_rect()));
+    let edge = STATE.with_borrow(|s| rgb(s.look.speaking));
+    p.add(blend(r, egui::Rounding::same(r.height() / 2.0), [Color32::from_black_alpha((205.0 * s) as u8), Color32::from_black_alpha((170.0 * s) as u8)], vec2(0.0, 1.0)));
+    p.rect_stroke(r, r.height() / 2.0, egui::Stroke::new(1.5_f32, edge.gamma_multiply(0.9 * s)));
+    super::paint_text_emoji(ui, &p, pos2(r.center().x - wide / 2.0, r.center().y), &text, font, Color32::WHITE.gamma_multiply(s));
+}
+
+/// The same as [`around`], in the way `speaks`.
 fn voice(p: &egui::Painter, av: Rect, strength: f32, speaks: Speaks) {
     STATE.with_borrow_mut(|s| {
         let size = s.look.speaks_size / 100.0;
@@ -1278,6 +1339,17 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_change_after_a_pause_and_stay_a_moment() {
+        let mut s = super::Saying::default();
+        assert!(!s.hear(false, 1.0));
+        assert!(s.hear(true, 2.0) && s.hear(false, 2.5) && s.hear(true, 3.0));
+        assert_eq!(s.turn, 0, "a breath is no new turn");
+        assert!(!s.hear(false, 5.0));
+        assert!(s.hear(true, 9.0));
+        assert_eq!(s.turn, 1);
+    }
 
     #[test]
     fn a_picture_of_your_own_is_kept_whole() {

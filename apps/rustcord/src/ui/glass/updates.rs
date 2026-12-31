@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const VERSION: &str = "3.9.0";
-pub const BUILD: u32 = 20_261_243;
+pub const VERSION: &str = "4.0.0";
+pub const BUILD: u32 = 20_261_244;
 pub const CHANNEL: &str = "stable";
 /// Whose updates are genuine. (The other half of the key isn't in the code.)
 const KEY: [u8; 32] = [

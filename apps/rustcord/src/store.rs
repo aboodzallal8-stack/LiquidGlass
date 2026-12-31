@@ -411,6 +411,8 @@ pub struct Store {
     /// Rencord's ShowHiddenChannels is on: channels you can't see stay in
     /// the channel list, locked.
     pub show_hidden: bool,
+    /// Rencord's NoBotDMs is on (see [`Self::set_no_bot_dms`]).
+    no_bot_dms: bool,
     /// Gateway session (button / select interactions need it).
     pub session_id: Option<String>,
     pub guild_order: Vec<Id>,
@@ -2027,6 +2029,22 @@ impl Store {
 
     /// A server channel pinned to the top of its channel list (the
     /// FAVORITED flag on its notification override, as Discord stores it).
+    /// Rencord's NoBotDMs was turned on or off.
+    pub fn set_no_bot_dms(&mut self, on: bool) {
+        if self.no_bot_dms != on {
+            self.no_bot_dms = on;
+            if self.version != 0 {
+                self.version += 1;
+            }
+        }
+    }
+
+    /// A bot's direct messages, while those are hidden. (Not Discord's own
+    /// account, nor a bot you pinned.)
+    fn is_bots(&self, c: &Channel) -> bool {
+        self.no_bot_dms && c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.bot && !u.system) && !self.pinned_dms.contains(&c.id) && !self.is_pinned_channel(c.id)
+    }
+
     pub fn is_pinned_channel(&self, id: Id) -> bool {
         self.channel_flags.get(&id).is_some_and(|f| f & DM_PINNED != 0)
     }
@@ -2041,7 +2059,7 @@ impl Store {
 
     /// Message requests, spam left out. (Kept, as [`Self::dm_list`] is.)
     pub fn message_requests(&self) -> usize {
-        self.kept(&self.requests_memo, || self.channels.private().filter(|c| c.is_message_request && !c.is_spam).count())
+        self.kept(&self.requests_memo, || self.channels.private().filter(|c| c.is_message_request && !c.is_spam && !self.is_bots(c)).count())
     }
 
     /// The server list's rows: folders from settings-proto if RustCord has
@@ -2065,7 +2083,7 @@ impl Store {
         let mut dms: Vec<&Channel> = self
             .channels
             .private()
-            .filter(|c| c.guild_id.is_none() && !c.is_message_request && matches!(c.kind, channel_kind::DM | channel_kind::GROUP_DM))
+            .filter(|c| c.guild_id.is_none() && !c.is_message_request && matches!(c.kind, channel_kind::DM | channel_kind::GROUP_DM) && !self.is_bots(c))
             .collect();
         dms.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));
         dms.into_iter().map(|c| c.id).collect()
@@ -2144,7 +2162,7 @@ impl Store {
     }
 
     pub fn mentions(&self, ch: Id) -> u32 {
-        self.read_states.get(&ch).map_or(0, |r| r.mentions)
+        self.read_states.get(&ch).filter(|r| r.mentions > 0 && !self.channels.get(&ch).is_some_and(|c| self.is_bots(c))).map_or(0, |r| r.mentions)
     }
 
     fn guild_channel_ids(&self, gid: Id) -> impl Iterator<Item = Id> + '_ {
@@ -2373,7 +2391,7 @@ impl Store {
             return false;
         }
         if m.guild_id.is_none() {
-            return true;
+            return !self.channels.get(&m.channel_id).is_some_and(|c| self.is_bots(c));
         }
         match self.notify_level_for(m.channel_id) {
             0 => true,
@@ -4461,6 +4479,27 @@ mod tests {
     /// you can't open (a voice channel needs Connect too), a server's resource
     /// channel, or one RustCord doesn't know; DMs too. Muting and "Show All
     /// Channels" hide none.
+    #[test]
+    fn bots_messages_stay_out_of_sight_and_peoples_dont() {
+        let mut store = Store::default();
+        store.load_ready(&json!({
+            "user": { "id": "1", "username": "me" },
+            "users": [{ "id": "2", "username": "friend" }, { "id": "3", "username": "bot", "bot": true }, { "id": "4", "username": "Discord", "bot": true, "system": true }],
+            "private_channels": [{ "id": "20", "type": 1, "recipient_ids": ["2"] }, { "id": "30", "type": 1, "recipient_ids": ["3"] }, { "id": "40", "type": 1, "recipient_ids": ["4"] }],
+        }));
+        for id in [20, 30, 40] {
+            store.read_states.entry(Id(id)).or_default().mentions = 1;
+        }
+        let alerts = |s: &Store, ch: u64, from: u64| s.should_alert(&Message::deserialize(&json!({ "id": "99", "channel_id": ch.to_string(), "author": { "id": from.to_string(), "username": "x" } })).unwrap());
+        assert!(store.dm_list().contains(&Id(30)) && alerts(&store, 30, 3));
+        store.set_no_bot_dms(true);
+        assert_eq!(store.dm_list().iter().collect::<std::collections::BTreeSet<_>>(), [Id(20), Id(40)].iter().collect());
+        assert!(!alerts(&store, 30, 3) && alerts(&store, 20, 2) && alerts(&store, 40, 4));
+        assert_eq!((store.mentions(Id(30)), store.mentions(Id(20))), (0, 1));
+        store.pinned_dms.insert(Id(30));
+        assert!(store.dm_list().contains(&Id(30)) && alerts(&store, 30, 3), "a pinned bot is one you want");
+    }
+
     #[test]
     fn badges_count_mentions_like_discord() {
         let mut store = Store::default();

@@ -643,6 +643,18 @@ impl AudioPlayer {
         self.remembered
     }
 
+    /// Has `url` play as loud as `level`, whatever other players were last set
+    /// (or muted) to, and without setting them.
+    pub fn set_apart(&mut self, url: &str, level: f32) {
+        let v = MediaVolume { level: level.clamp(0.0, 1.0), muted: false };
+        if self.volume(url) != v {
+            self.players.get_mut().insert(url.to_string(), v);
+            if let Some(p) = self.current.as_ref().filter(|p| p.url == url) {
+                p.sink.set_volume(v.gain());
+            }
+        }
+    }
+
     /// Changing the mixer explicitly overrides individual players, including
     /// those drawn earlier in the chat and the track currently playing.
     pub fn mix_media(&mut self, level: f32) {
@@ -1081,6 +1093,14 @@ mod tests {
         assert_eq!(audio.volume("two"), audio.volume("three"));
         audio.mix_media(0.0);
         assert_eq!(audio.volume("one"), MediaVolume { level: 0.4, muted: true });
+    }
+
+    #[test]
+    fn a_song_is_heard_though_another_player_was_muted() {
+        let mut a = AudioPlayer::with_volume(MediaVolume { level: 1.0, muted: true });
+        assert!(a.volume("song").silent());
+        a.set_apart("song", 0.8);
+        assert!(a.volume("song").gain() > 0.3 && a.volume("other").silent() && a.remembered.muted);
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub(crate) mod compose_tools;
 mod format_bar;
 pub mod applications;
 mod connections;
-mod embeds;
+pub(crate) mod embeds;
 pub mod reactions;
 mod expression;
 pub mod fake_nitro;

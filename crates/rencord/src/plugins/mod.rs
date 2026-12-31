@@ -27,6 +27,7 @@ pub mod voice_effects;
 pub mod alfadhi;
 pub mod new_guild_settings;
 mod no_blocked_messages;
+pub mod no_bot_dms;
 pub mod no_pending_count;
 mod no_reply_mention;
 pub mod open_in_app;
@@ -198,6 +199,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(auto_dnd_while_playing::AutoDNDWhilePlaying),
         Box::new(music_rich_presence::MusicRichPresence),
         Box::new(one_ping_per_dm::OnePingPerDM),
+        Box::new(no_bot_dms::NoBotDMs),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
         Box::new(more_vencord::IrcColors),
         Box::new(more_vencord::RoleColorEverywhere),

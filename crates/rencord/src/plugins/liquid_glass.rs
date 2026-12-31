@@ -846,6 +846,8 @@ pub struct Bio {
     pub clip_of: String,
     /// Its words are shown while it plays.
     pub lyrics: bool,
+    /// How loud the song is, in percent: its own, not another player's.
+    pub volume: f32,
     pub accent: Rgb,
     pub accent2: Rgb,
     /// Discord's avatar decoration, profile effect and nameplate (only you see them).
@@ -945,6 +947,7 @@ impl Default for Bio {
             clip: String::new(),
             clip_of: String::new(),
             lyrics: true,
+            volume: 80.0,
             accent: [255, 255, 255],
             accent2: [14, 14, 18],
             effects: Effects::default(),
@@ -1189,6 +1192,8 @@ pub struct Look {
     pub speaks_size: f32,
     pub speaks_speed: f32,
     pub speaks_stickers: BTreeSet<String>,
+    /// What is written over who talks, one after another; `{name}` is theirs.
+    pub speaks_words: Vec<String>,
     pub speaks_dance: Dance,
     /// How fast the accent and the light go through all colours; 0: not.
     pub cycle: f32,
@@ -1267,6 +1272,7 @@ impl Default for Look {
             speaks_size: 100.0,
             speaks_speed: 100.0,
             speaks_stickers: BTreeSet::new(),
+            speaks_words: vec!["{name} is talking".into()],
             speaks_dance: Dance::Round,
             cycle: 0.0,
             profile: ProfileLook::default(),
@@ -1323,6 +1329,9 @@ const PREFIX: &str = "rustcord-glass:";
 const MAX_TEXT: usize = 32 * 1024;
 
 impl Look {
+    pub const MOST_WORDS: usize = 24;
+    pub const LONGEST_WORDS: usize = 40;
+
     /// With every amount within its limits: a look can come from anybody.
     pub fn checked(mut self) -> Self {
         let d = Self::default();
@@ -1367,6 +1376,9 @@ impl Look {
                 set.pop_last();
             }
         }
+        within(&mut self.bio.volume, most::PERCENT, d.bio.volume);
+        self.speaks_words.retain(|w| !w.trim().is_empty() && w.chars().count() <= Self::LONGEST_WORDS);
+        self.speaks_words.truncate(Self::MOST_WORDS);
         let (p, usual) = (&mut self.profile, d.profile);
         within(&mut p.strength, most::PERCENT, usual.strength);
         within(&mut p.corner, ProfileLook::CORNER, usual.corner);

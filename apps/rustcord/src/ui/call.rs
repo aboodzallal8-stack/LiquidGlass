@@ -1318,6 +1318,9 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         if let Some(deco) = person.user.as_ref().and_then(|u| super::decoration_uri(u, resp.hovered())) {
             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
         }
+        if tile.preview.is_none() && rect.height() >= 110.0 {
+            super::glass::says(ui, rect, av, tile.id.0, &person.name, tile.speaking);
+        }
     }
     // The camera or stream, over the avatar.
     if let Some(tex) = &tile.preview {
@@ -1656,6 +1659,7 @@ impl RustCord {
                     speaking_ring::circle(&p, av.center(), size / 2.0 + 2.0, 2.0, s);
                     super::glass::around(&p, av, s);
                 }
+                super::glass::says(ui, av.expand2(vec2(50.0, 60.0)).intersect(ui.clip_rect()), av, id.0, &name, speaking);
                 if presence == Presence::InCall {
                     let flags = self.store.voice_flags_in(channel, *id);
                     let (muted, deafened) = if is_me { self.shown_self() } else { (flags.muted, flags.deafened) };
