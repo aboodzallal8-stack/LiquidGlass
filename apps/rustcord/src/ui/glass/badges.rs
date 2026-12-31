@@ -31,6 +31,14 @@ impl Kind {
     ];
 }
 
+/// Where a copy of one of Discord's badges is, for when Discord doesn't give
+/// it (github.com/Riyoway/discord-badges-assets).
+pub fn copy_of(url: &str) -> Option<String> {
+    let file = url.split(['?', '#']).next()?.rsplit('/').next()?;
+    let (_, path) = include_str!("../../../assets/glass/badge-mirror.txt").lines().filter_map(|l| l.split_once(' ')).find(|(f, _)| *f == file)?;
+    Some(format!("https://raw.githubusercontent.com/Riyoway/discord-badges-assets/main/{path}"))
+}
+
 pub struct Badge {
     /// Kept in the look: never to change.
     pub id: &'static str,

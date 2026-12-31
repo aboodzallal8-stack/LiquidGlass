@@ -84,6 +84,10 @@ pub struct Song {
 /// The address of a file here, in a [`super::studio::Pic`].
 pub const LOCAL: &str = "file://";
 
+/// Who asks, for the services asked.
+const ME: &str = concat!("RustCord-LiquidGlass/", env!("CARGO_PKG_VERSION"));
+const HOME: &str = "https://github.com/aboodzallal8-stack/LiquidGlass";
+
 /// `url`, or where a test has the same instead.
 pub(crate) fn at(url: &str) -> String {
     match crate::diagnostics::dev_var("RUSTCORD_DEV_GLASS_NET") {
@@ -93,7 +97,7 @@ pub(crate) fn at(url: &str) -> String {
 }
 
 pub(super) fn get(client: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
-    client.get(at(url)).header(reqwest::header::USER_AGENT, concat!("RustCord-LiquidGlass/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(30))
+    client.get(at(url)).header(reqwest::header::USER_AGENT, ME).timeout(Duration::from_secs(30))
 }
 
 /// What went wrong, for people.
@@ -154,7 +158,8 @@ async fn board(client: &reqwest::Client, app: &str, user: u64, key: &str, data: 
 async fn ask(client: &reqwest::Client, url: &str, body: Body) -> Result<Value, String> {
     let sent = match body {
         Body::None => get(client, url),
-        Body::Json(json) => client.post(at(url)).header(reqwest::header::CONTENT_TYPE, "application/json").body(json.to_string()).timeout(Duration::from_secs(30)),
+        // (AniList refuses whoever doesn't say where they come from.)
+        Body::Json(json) => client.post(at(url)).header(reqwest::header::CONTENT_TYPE, "application/json").header(reqwest::header::USER_AGENT, ME).header(reqwest::header::REFERER, HOME).body(json.to_string()).timeout(Duration::from_secs(20)),
         Body::Picture(bytes) => client.post(at(url)).header(reqwest::header::CONTENT_TYPE, "image/jpeg").body(bytes.to_vec()).timeout(Duration::from_secs(60)),
     }
     .header(reqwest::header::ACCEPT, "application/json");
@@ -292,7 +297,7 @@ async fn song_behind(client: &reqwest::Client, link: &str) -> Result<Vec<Song>, 
 }
 
 /// A video's title without what isn't the song's: "(Official Video)", "[4K]", "| Lyrics".
-fn plain_title(title: &str) -> String {
+pub(super) fn plain_title(title: &str) -> String {
     let mut depth = 0;
     let open: String = title
         .chars()
@@ -335,9 +340,16 @@ async fn linked(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> 
     read(get(client, &super::pins::picture(&picture).unwrap_or(picture)), MOST_PICTURE, |_| {}).await
 }
 
-/// A picture on the web, or one of this computer's.
-async fn picture(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
-    let Some(path) = url.strip_prefix(LOCAL).map(std::path::PathBuf::from) else { return read(get(client, url), MOST_PICTURE, |_| {}).await };
+/// A picture on the web, or one of this computer's; `secs` for each of two tries.
+async fn picture(client: &reqwest::Client, url: &str, secs: u64) -> Result<Vec<u8>, String> {
+    let Some(path) = url.strip_prefix(LOCAL).map(std::path::PathBuf::from) else {
+        // (Once more if it got stuck: many are asked for at a time.)
+        let once = || read(get(client, url).timeout(Duration::from_secs(secs)), MOST_PICTURE, |_| {});
+        return match once().await {
+            Err(_) => once().await,
+            got => got,
+        };
+    };
     tokio::task::spawn_blocking(move || eyes::read_picture(&path)).await.unwrap_or_else(|e| Err(e.to_string()))
 }
 
@@ -357,7 +369,7 @@ pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
         let answer = match job {
             Job::Ask { tag, url, body } => Answer::Asked { result: ask(&client, &url, body).await, tag },
             Job::Thumb(url) => {
-                let result = match picture(&client, &url).await {
+                let result = match picture(&client, &url, 12).await {
                     Ok(bytes) => tokio::task::spawn_blocking(move || thumb(&bytes)).await.unwrap_or_else(|e| Err(e.to_string())),
                     Err(e) => Err(e),
                 };
@@ -388,7 +400,7 @@ pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
                 let _ = tokio::task::spawn_blocking(move || eyes::folder(&of, |all, more, done| em.emit(Event::Glass(Box::new(Answer::Folder { of: of.clone(), all, more, done }))))).await;
                 return;
             }
-            Job::Whole(url) => Answer::Whole { result: picture(&client, &url).await, url },
+            Job::Whole(url) => Answer::Whole { result: picture(&client, &url, 30).await, url },
             Job::Link(url) => Answer::Whole { result: linked(&client, &url).await, url },
             Job::Real(url) => Answer::Real { result: real(&client, &url).await, url },
             Job::Songs(query) => Answer::Songs { result: songs(&client, &query).await, query },

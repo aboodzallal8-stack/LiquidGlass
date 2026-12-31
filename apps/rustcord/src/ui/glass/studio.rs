@@ -1059,7 +1059,11 @@ impl RustCord {
         let answer = match answer {
             // (Asked for by the Profile Builder.)
             Answer::Asked { tag, result } if tag.starts_with(super::bio::TAG) => return self.glass.bio.pictures(&tag, result),
-            Answer::Songs { query, result } => return self.glass.bio.songs_found(&query, result),
+            Answer::Songs { query, result } => {
+                self.clip_found(&query, &result);
+                return self.glass.bio.songs_found(&query, result);
+            }
+            Answer::Asked { tag, result } if self.words_found(ctx, &tag, &result) => return,
             Answer::Board(result) => return self.board_sent(result),
             Answer::Real { url, result } => {
                 if self.glass.bio.looked(&url, result, &mut self.glass.look.bio) {
@@ -1424,16 +1428,18 @@ impl RustCord {
             let keep: HashSet<&String> = wanted.iter().collect();
             studio.pictures.retain(|url, p| keep.contains(url) || matches!(p, Shown::Coming));
         }
-        // (A few at a time, and each once.)
-        let mut coming = studio.pictures.values().filter(|p| matches!(p, Shown::Coming)).count();
+        // (A few of each site at a time, and each once: one that hangs keeps no other waiting.)
+        let site = |url: &str| url.split('/').nth(2).unwrap_or_default().to_owned();
+        let mut coming: HashMap<String, usize> = HashMap::new();
+        for (url, _) in studio.pictures.iter().filter(|p| matches!(p.1, Shown::Coming)) {
+            *coming.entry(site(url)).or_default() += 1;
+        }
         for url in wanted {
-            if coming >= 16 {
-                break;
-            }
-            if !studio.pictures.contains_key(&url) {
+            let count = coming.entry(site(&url)).or_default();
+            if *count < 16 && !studio.pictures.contains_key(&url) {
                 studio.pictures.insert(url.clone(), Shown::Coming);
                 jobs.push(Job::Thumb(url));
-                coming += 1;
+                *count += 1;
             }
         }
         studio.rough();

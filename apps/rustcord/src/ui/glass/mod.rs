@@ -17,7 +17,7 @@
 //! pointer as they draw (see `gpu::Air`), and `video::keep_ticking` has the
 //! last frame drawn again. With nothing moving, no frame is drawn at all.
 
-mod badges;
+pub(crate) mod badges;
 mod colours;
 pub(crate) mod effects;
 pub(crate) mod bio;

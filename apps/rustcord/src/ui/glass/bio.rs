@@ -239,6 +239,10 @@ pub struct Desk {
     mine: Option<[Rgb; 4]>,
     /// A widget's key, while it is needed: it is never kept.
     token: String,
+    /// The song as it is and since when, and those a clip and words were asked for.
+    song_now: Option<(String, Instant)>,
+    clip_asked: Option<String>,
+    words_asked: Option<String>,
     sending: bool,
     live: Option<Live>,
     tune: String,
@@ -358,6 +362,12 @@ impl Desk {
 }
 
 impl super::control::ControlCentre {
+    /// The page of the activity everybody sees, to write a stream's link.
+    pub(in crate::ui) fn bio_live(&mut self) {
+        self.bio.page = Page::Live;
+        self.bio.live = Some(Live { kind: "streaming".into(), title: String::new(), line: String::new(), picture: String::new(), link: String::new(), hours: String::new() });
+    }
+
     pub(crate) fn bio_gifs(&mut self, query: &Option<String>, result: &Result<Vec<Gif>, String>) {
         self.bio.gifs(query, result);
     }
@@ -657,6 +667,35 @@ fn rank_of(bit: &Bit) -> (usize, Rgb) {
     game.or_else(|| RANKS.iter().find_map(|g| of(g.1))).unwrap_or((0, [140, 150, 170]))
 }
 
+/// How many steps a rank of `game` has, the last ones none.
+fn steps(game: usize, rank: usize) -> u8 {
+    let (count, with) = [(3, 8), (4, 7), (5, 7), (3, 7), (3, 5), (4, 6), (0, 0)][game];
+    if rank < with { count } else { 0 }
+}
+
+/// The step typed after a rank's name: "Immortal 2".
+fn step_of(bit: &Bit) -> Option<u8> {
+    bit.text.trim().rsplit(' ').next()?.parse().ok().filter(|s| (1..=5).contains(s))
+}
+
+/// The game's own picture of a rank, where one is given to everybody, and
+/// which part of it to show.
+fn rank_art(bit: &Bit) -> Option<(String, [f32; 3])> {
+    let game = RANKS.iter().position(|g| g.0 == bit.title.trim())?;
+    let (rank, name) = RANKS[game].1.iter().enumerate().rev().map(|(i, r)| (i, r.0)).find(|(_, n)| bit.text.trim().starts_with(n))?;
+    let step = usize::from(step_of(bit).unwrap_or(1).min(steps(game, rank).max(1)));
+    let small = name.to_lowercase();
+    Some(match game {
+        // (valorant-api.com: three steps each, from 3 on.)
+        0 => (format!("https://media.valorant-api.com/competitivetiers/03621f52-342b-cf4e-4f86-9350a49c6d04/{}/largeicon.png", rank * 3 + 2 + step), Bio::MIDDLE),
+        // (Drawn small in the middle of a wide picture.)
+        1 => (format!("https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-static-assets/global/default/images/ranked-emblem/emblem-{small}.png"), [50.0, 48.0, 165.0]),
+        3 => (format!("https://trackercdn.com/cdn/tracker.gg/rocket-league/ranks/s4-{}.png", rank * 3 + step), Bio::MIDDLE),
+        5 => (format!("https://api.mozambiquehe.re/assets/ranks/{}.png", match small.as_str() { "predator" => "apexpredator1".to_owned(), "master" => small, _ => format!("{small}{step}") }), Bio::MIDDLE),
+        _ => return None,
+    })
+}
+
 /// A rank's sign, of RustCord's own: a cut stone, with a wing for each step up.
 fn rank_sign(ui: &Ui, r: Rect, height: usize, color: Color32) {
     let (p, c, half) = (ui.painter(), r.center(), r.width() / 2.0);
@@ -695,7 +734,11 @@ fn bit_ui(ui: &Ui, r: Rect, t: &Tile, bit: &Bit, bio: &Bio, k: f32) {
     let top = r.center().y - h / 2.0;
     if bit.kind == BitKind::Rank {
         let (height, color) = rank_of(bit);
-        rank_sign(ui, pic, height, rgb(color));
+        // (Its own where the game's can't be had.)
+        let own = !t.image.trim().is_empty() && media(ui, pic, Rounding::same(8.0 * k), &t.image, Bio::MIDDLE, false);
+        if !own && !rank_art(bit).is_some_and(|(url, at)| media(ui, pic, Rounding::ZERO, &url, at, false)) {
+            rank_sign(ui, pic, height, rgb(color));
+        }
         if has_bar {
             let bar = Rect::from_min_size(pos2(x, top + h - 2.5 * k), vec2(room - 4.0 * k, 3.0 * k));
             p.rect_filled(bar, 1.5 * k, white(50));
@@ -760,8 +803,8 @@ fn shown<'a>(bio: &'a Bio, me: Option<&'a User>, custom: &'a [model::CustomBadge
         custom: custom.iter().filter(|b| worn && b.on).collect(),
         tiles,
         places: Vec::new(),
-        song: audio.state(bio.music.trim()),
-        levels: audio.levels(bio.music.trim()),
+        song: audio.state(playable(bio)),
+        levels: audio.levels(playable(bio)),
         frost: false,
         bio,
         me,
@@ -895,7 +938,8 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
     let foot_h = if place.is_some() || status.is_some() { 22.0 * k } else { 0.0 };
     let card_h = head_top + head_h + 12.0 * k + places_h + tiles_h + signs_h + foot_h + pad * 0.6;
     let has_song = !bio.song.trim().is_empty() || !bio.music.trim().is_empty();
-    let all = over + card_h + if has_song { (10.0 + SONG) * k } else { 0.0 };
+    let words = if has_song { words_h(ui.ctx(), s, k) } else { 0.0 };
+    let all = over + card_h + if has_song { (10.0 + SONG) * k + words } else { 0.0 };
     if !draw {
         return (all, None, Rect::NOTHING);
     }
@@ -1021,6 +1065,7 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
     if has_song {
         let r = Rect::from_min_size(pos2(left, card.bottom() + 10.0 * k), vec2(w, SONG * k));
         act = song_ui(ui, r, s, k).or(act);
+        words_ui(ui, Rect::from_min_size(r.left_bottom(), vec2(w, words)), s, k);
     }
     (all, act, card)
 }
@@ -1184,8 +1229,8 @@ pub(in crate::ui) fn on_card(ui: &mut Ui, bio: &Bio, store: &crate::store::Store
         return;
     }
     let (w, k) = (ui.available_width(), 0.88);
-    let song = audio.state(bio.music.trim());
-    let s = Shown { bio, me: None, name: String::new(), badges: Vec::new(), custom: Vec::new(), tiles: Vec::new(), places: places_of(ui.ctx(), bio, store), song, levels: audio.levels(bio.music.trim()), frost: false };
+    let song = audio.state(playable(bio));
+    let s = Shown { bio, me: None, name: String::new(), badges: Vec::new(), custom: Vec::new(), tiles: Vec::new(), places: places_of(ui.ctx(), bio, store), song, levels: audio.levels(playable(bio)), frost: false };
     let mut act = None;
     let place = |ui: &mut Ui, h: f32| {
         ui.add_space(10.0);
@@ -1223,6 +1268,11 @@ pub(in crate::ui) fn on_card(ui: &mut Ui, bio: &Bio, store: &crate::store::Store
     if (!bio.song.trim().is_empty() || !bio.music.trim().is_empty()) && bio.card.shows(CardPart::Song) {
         let r = place(ui, SONG * k);
         act = song_ui(ui, r, &s, k);
+        let words = words_h(ui.ctx(), &s, k);
+        if words > 0.0 {
+            let under = ui.allocate_exact_size(vec2(w, words), Sense::hover()).0;
+            words_ui(ui, under, &s, k);
+        }
     }
     let signs = signs_of(bio);
     if !signs.is_empty() && bio.card.shows(CardPart::Socials) {
@@ -1450,6 +1500,144 @@ pub(super) fn plays_here(url: &str) -> bool {
     SONGS.contains(&ending(url).as_str()) && (url.starts_with("https://") || url.starts_with(SCHEME))
 }
 
+/// What plays when the song is pressed: the song itself, or a clip of it where
+/// only a page of it is known.
+fn playable(bio: &Bio) -> &str {
+    let music = bio.music.trim();
+    if !plays_here(music) && !bio.clip.is_empty() && bio.clip_of == song_key(bio) { &bio.clip } else { music }
+}
+
+/// The song by its name and who sings it.
+fn song_key(bio: &Bio) -> String {
+    format!("{} {}", bio.song.trim(), bio.artist.trim()).trim().to_owned()
+}
+
+/// Letters and digits alone, to compare names.
+fn bare(text: &str) -> String {
+    super::net::plain_title(text).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// How surely "`title` by `artist`" is the song whose key is `of`: 0 no, 1 its
+/// title, 2 its artist too.
+fn same_song(of: &str, title: &str, artist: &str) -> u8 {
+    let (of, title, artist) = (bare(of), bare(title), bare(artist));
+    match !title.is_empty() && of.contains(&title) {
+        true => 1 + u8::from(!artist.is_empty() && of.contains(&artist)),
+        false => 0,
+    }
+}
+
+/// What to look for a song by: its name without "(Official Video)", and who
+/// sings it unless the name says so ("Who - Song").
+fn song_words(bio: &Bio) -> String {
+    let title = super::net::plain_title(bio.song.trim());
+    let artist = bio.artist.trim().trim_end_matches(" - Topic").trim_end_matches("VEVO");
+    if title.contains(" - ") || artist.is_empty() { title } else { format!("{title} {artist}") }
+}
+
+/// A song's words, and when each line is sung (0 for all where that isn't known).
+pub(super) struct Words {
+    of: String,
+    lines: Vec<(f32, String)>,
+    timed: bool,
+}
+
+const WORDS_TAG: &str = "bio-words:";
+const WORDS_H: f32 = 116.0;
+
+/// The lines of an LRC file: "[01:02.50] words", some with several times.
+fn timed_lines(lrc: &str) -> Vec<(f32, String)> {
+    let mut lines = Vec::new();
+    for line in lrc.lines() {
+        let (mut rest, mut times) = (line.trim(), Vec::new());
+        while let Some((time, after)) = rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            let at = time.split_once(':').and_then(|(m, s)| Some(m.trim().parse::<f32>().ok()? * 60.0 + s.trim().parse::<f32>().ok()?));
+            // (Else a note about the file: "[ar: …]".)
+            let Some(at) = at else { break };
+            times.push(at);
+            rest = after.trim_start();
+        }
+        lines.extend(times.into_iter().map(|t| (t, rest.trim().to_owned())));
+    }
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    lines
+}
+
+/// The words LRCLIB found: timed ones for a whole song as long as theirs, else
+/// as they are. (A clip is from somewhere within the song: no time fits it.)
+fn words_in(found: &Value, of: &str, long: Option<Duration>) -> Option<Words> {
+    let sure = |v: &Value| same_song(of, v["trackName"].as_str().unwrap_or_default(), v["artistName"].as_str().unwrap_or_default());
+    let best = found.as_array()?.iter().map(sure).max().filter(|s| *s > 0)?;
+    let all: Vec<&Value> = found.as_array()?.iter().filter(|v| sure(v) == best).collect();
+    let timed = long.filter(|l| l.as_secs() > 45).and_then(|long| {
+        let off = |v: &&Value| (v["duration"].as_f64().unwrap_or(1e6) - long.as_secs_f64()).abs();
+        let best = all.iter().copied().filter(|v| v["syncedLyrics"].as_str().is_some_and(|s| !s.is_empty())).min_by(|a, b| off(a).total_cmp(&off(b)))?;
+        (off(&best) < 4.0).then(|| timed_lines(best["syncedLyrics"].as_str().unwrap_or_default()))
+    });
+    if let Some(lines) = timed.filter(|l| !l.is_empty()) {
+        return Some(Words { of: of.to_owned(), lines, timed: true });
+    }
+    let plain = all.iter().find_map(|v| v["plainLyrics"].as_str().filter(|s| !s.trim().is_empty()))?;
+    Some(Words { of: of.to_owned(), lines: plain.lines().map(|l| (0.0, l.trim().to_owned())).collect(), timed: false })
+}
+
+fn words_of(ctx: &egui::Context, bio: &Bio) -> Option<std::sync::Arc<Words>> {
+    let words = ctx.data(|d| d.get_temp::<std::sync::Arc<Words>>(Id::new("bio_words")))?;
+    (bio.lyrics && words.of == song_key(bio) && !words.lines.is_empty()).then_some(words)
+}
+
+/// How high the words stand under the song now: they open as it plays.
+fn words_h(ctx: &egui::Context, s: &Shown, k: f32) -> f32 {
+    let open = words_of(ctx, s.bio).is_some() && (s.song.playing || !s.song.position.is_zero());
+    ctx.animate_bool_with_time_and_easing(Id::new("bio_words_open"), open, 0.35, crate::ui::motion::ease_out) * (WORDS_H + 6.0) * k
+}
+
+/// The words, the line that is sung in the middle and alight; or all of them to
+/// scroll through.
+fn words_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) {
+    let ctx = ui.ctx().clone();
+    let Some(words) = words_of(&ctx, s.bio) else { return };
+    let id = Id::new("bio_words_place");
+    let r = r.with_min_y(r.top() + 6.0 * k);
+    if r.height() < 4.0 {
+        return;
+    }
+    // (As they open, what is around makes room for them to be seen.)
+    if s.song.playing && r.height() < WORDS_H * k - 1.0 {
+        ui.scroll_to_rect(r.with_max_y(r.top() + WORDS_H * k), None);
+    }
+    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+    p.add(super::blend(r, Rounding::same(16.0 * k), [Color32::from_black_alpha(130), Color32::from_black_alpha(70)], vec2(0.0, 1.0)));
+    let inside = r.shrink2(vec2(16.0 * k, 8.0 * k));
+    if !words.timed {
+        let mut one = ui.new_child(egui::UiBuilder::new().max_rect(inside).id_salt("bio_words"));
+        one.set_clip_rect(inside.intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical().id_salt("bio_words_scroll").auto_shrink([false, false]).show(&mut one, |ui| {
+            for (_, line) in &words.lines {
+                ui.add(egui::Label::new(RichText::new(line).font(medium(13.5 * k)).color(white(220))).selectable(false));
+            }
+        });
+        return;
+    }
+    let at = s.song.position.as_secs_f32() + 0.25;
+    let now = words.lines.partition_point(|l| l.0 <= at);
+    let place = ctx.animate_value_with_time(id, now as f32, 0.3);
+    let step = 25.0 * k;
+    for (i, (_, line)) in words.lines.iter().enumerate() {
+        let off = i as f32 + 1.0 - place;
+        if off.abs() > 3.5 {
+            continue;
+        }
+        let near = (1.0 - off.abs()).max(0.0);
+        let color = Color32::WHITE.gamma_multiply((0.32 + 0.68 * near) * (1.0 - (off.abs() - 1.5).max(0.0) / 2.0));
+        let text = self::line(ui, if line.is_empty() { "\u{266a}" } else { line }, bold_font((13.5 + 3.0 * near) * k), color, inside.width());
+        p.galley(pos2(inside.center().x - text.size().x / 2.0, r.center().y + off * step - text.size().y / 2.0), text, color);
+    }
+    if s.song.playing {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+}
+
 /// How loud a part of a song is, as a share of a bar: quiet notes show too.
 fn heard(level: f32, gain: f32) -> f32 {
     (level * gain).sqrt().min(1.0)
@@ -1475,7 +1663,7 @@ fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
     ui.set_opacity(come.clamp(0.0, 1.0));
     let p = ui.painter().clone();
 
-    let (url, cover) = (bio.music.trim(), bio.cover.trim());
+    let (url, cover) = (playable(bio), bio.cover.trim());
     let own = plays_here(url);
     let moves = crate::ui::may_animate();
     let going = ctx.animate_bool_with_time_and_easing(id.with("going"), s.song.playing && moves, 0.5, crate::ui::motion::ease_out);
@@ -1533,7 +1721,15 @@ fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
         p.circle_filled(middle_key, half, Color32::from_rgb(244, 244, 247));
         // (A page isn't played here: an arrow out, not a play button.)
         let glyph = if !own { icon::OPEN_EXTERNAL } else if s.song.playing { icon::PAUSE } else { icon::PLAY };
-        p.text(middle_key, Align2::CENTER_CENTER, glyph, icon_font(15.0 * k * press), Color32::from_rgb(18, 18, 22));
+        if s.song.loading {
+            // (On its way: a turning arc.)
+            let turn = time * 5.0;
+            let arc = (0..=14).map(|i| middle_key + Vec2::angled(turn + i as f32 * 0.3) * 8.0 * k).collect();
+            p.add(Shape::line(arc, Stroke::new(2.2 * k, Color32::from_rgb(18, 18, 22))));
+            ctx.request_repaint();
+        } else {
+            p.text(middle_key, Align2::CENTER_CENTER, glyph, icon_font(15.0 * k * press), Color32::from_rgb(18, 18, 22));
+        }
         if hit {
             act = Some(if own { Act::Song } else { Act::Open(url.to_owned()) });
         }
@@ -1664,7 +1860,8 @@ fn laid_open(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Op
     let servers_h = s.places.len() as f32 * (one + 10.0 * k);
     let tiles_h = s.tiles.len().div_ceil(2) as f32 * (TILE + 8.0) * k;
     let has_song = !bio.song.trim().is_empty() || !bio.music.trim().is_empty();
-    let all = head_h + 16.0 * k + servers_h + tiles_h + if has_song { (8.0 + SONG) * k } else { 0.0 };
+    let words = if has_song { words_h(ui.ctx(), s, k) } else { 0.0 };
+    let all = head_h + 16.0 * k + servers_h + tiles_h + if has_song { (8.0 + SONG) * k + words } else { 0.0 };
     if !draw {
         return (all, None, Rect::NOTHING);
     }
@@ -1737,7 +1934,9 @@ fn laid_open(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Op
         }
     }
     if has_song {
-        act = song_ui(ui, Rect::from_min_size(pos2(left, y + tiles_h + 8.0 * k), vec2(w, SONG * k)), s, k).or(act);
+        let r = Rect::from_min_size(pos2(left, y + tiles_h + 8.0 * k), vec2(w, SONG * k));
+        act = song_ui(ui, r, s, k).or(act);
+        words_ui(ui, Rect::from_min_size(r.left_bottom(), vec2(w, words)), s, k);
     }
     (all, act, whole)
 }
@@ -1759,6 +1958,79 @@ impl RustCord {
         if let Some(act) = act {
             self.glass_bio_act(ui.ctx(), act);
         }
+    }
+
+    /// A clip for a song that is only a page, and the words of one that plays.
+    fn song_tick(&mut self, ctx: &egui::Context) {
+        let bio = &self.glass.look.bio;
+        let key = song_key(bio);
+        if bio.song.trim().is_empty() {
+            return;
+        }
+        let desk = &mut self.glass.bio;
+        // (Not at every letter that is typed.)
+        if desk.song_now.as_ref().is_none_or(|n| n.0 != key) {
+            desk.song_now = Some((key.clone(), Instant::now()));
+        }
+        if desk.song_now.as_ref().is_some_and(|n| n.1.elapsed() < Duration::from_millis(900)) {
+            return ctx.request_repaint_after(Duration::from_millis(950));
+        }
+        let (mut jobs, looked) = (Vec::new(), song_words(bio));
+        if !plays_here(bio.music.trim()) && bio.clip_of != key && desk.clip_asked.as_ref() != Some(&looked) {
+            desk.clip_asked = Some(looked.clone());
+            jobs.push(Job::Songs(looked.clone()));
+        }
+        if bio.lyrics && desk.words_asked.as_ref() != Some(&key) && self.audio.state(playable(bio)).playing {
+            desk.words_asked = Some(key.clone());
+            if let Ok(url) = reqwest::Url::parse_with_params("https://lrclib.net/api/search", [("q", &looked)]) {
+                jobs.push(Job::Ask { tag: format!("{WORDS_TAG}{key}"), url: url.into(), body: Body::None });
+            }
+        }
+        if !jobs.is_empty() {
+            self.studio_send(jobs);
+        }
+    }
+
+    /// The clip that was looked for. (One of another song is none.)
+    pub(super) fn clip_found(&mut self, query: &str, result: &Result<Vec<Song>, String>) {
+        let (Ok(songs), true) = (result, self.glass.bio.clip_asked.as_deref() == Some(query)) else { return };
+        let bio = &mut self.glass.look.bio;
+        if song_words(bio) != query || plays_here(bio.music.trim()) {
+            return;
+        }
+        let key = song_key(bio);
+        let sure = |s: &Song| if plays_here(&s.preview) { same_song(&key, &s.title, &s.artist) } else { 0 };
+        // (Of equals, the first.)
+        let Some(clip) = songs.iter().rev().max_by_key(|s| sure(s)).filter(|s| sure(s) > 0) else { return };
+        (bio.clip, bio.clip_of) = (clip.preview.clone(), key);
+        self.glass.touched();
+    }
+
+    /// The song isn't at `url` any more: a clip of it is looked for afresh.
+    pub(crate) fn bio_song_gone(&mut self, url: &str) {
+        let bio = &mut self.glass.look.bio;
+        if url != playable(bio) {
+            return;
+        }
+        if url == bio.clip {
+            bio.clip_of.clear();
+        } else if url.contains(".apple.com/") {
+            bio.music.clear();
+        }
+        bio.clip.clear();
+        self.glass.bio.clip_asked = None;
+        self.glass.touched();
+    }
+
+    /// The words that were looked for. True if `tag` is theirs.
+    pub(super) fn words_found(&mut self, ctx: &egui::Context, tag: &str, result: &Result<Value, String>) -> bool {
+        let Some(key) = tag.strip_prefix(WORDS_TAG) else { return false };
+        let long = self.audio.state(playable(&self.glass.look.bio)).duration;
+        if let Some(words) = result.as_ref().ok().and_then(|v| words_in(v, key, long)) {
+            ctx.data_mut(|d| d.insert_temp(Id::new("bio_words"), std::sync::Arc::new(words)));
+            ctx.request_repaint();
+        }
+        true
     }
 
     /// What came of a widget that was sent.
@@ -1827,8 +2099,8 @@ impl RustCord {
             go = Button::primary(if on { "Show the changes" } else { "Show it to everybody" }).enabled(!live.title.trim().is_empty() && (!streams || linked)).show(ui, t).clicked();
             stop = on && Button::secondary("Take it off").show(ui, t).clicked();
         });
-        if !self.sharing_activity() && !self.demo {
-            note(ui, t, "Discord isn't told what you do now: turn on “Share my activity” in Discord's settings (Activity Privacy).");
+        if self.do_not_track() {
+            note(ui, t, "Nobody sees it: the DoNotTrack plugin is on.");
         }
         if go {
             let (title, second) = (live.title.trim().to_owned(), live.line.trim().to_owned());
@@ -1850,12 +2122,16 @@ impl RustCord {
         if go || stop {
             self.rencord.set_enabled(i, go);
             self.custom_rpc_refresh();
+            if go {
+                self.say_seen(KINDS.iter().find(|k| k.0 == live.kind).map_or("Playing", |k| k.1));
+            }
         }
         self.glass.bio.live = Some(live);
     }
 
     /// What was pressed on one of your Discord cards, once it is drawn.
     pub(super) fn glass_card_act(&mut self, ctx: &egui::Context) {
+        self.song_tick(ctx);
         // How many are in the servers shown: asked for every ten minutes.
         if self.conn == crate::app::ConnState::Online {
             for id in self.glass.look.bio.servers.clone() {
@@ -1882,7 +2158,7 @@ impl RustCord {
             Act::Open(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
             Act::Song => self.glass_bio_song(),
             Act::Seek(to) => {
-                let url = self.glass.look.bio.music.trim().to_owned();
+                let url = playable(&self.glass.look.bio).to_owned();
                 self.audio.seek(&url, to);
             }
         }
@@ -1890,7 +2166,7 @@ impl RustCord {
 
     /// Plays the profile's song, or pauses it.
     fn glass_bio_song(&mut self) {
-        let url = self.glass.look.bio.music.trim().to_owned();
+        let url = playable(&self.glass.look.bio).to_owned();
         // (One of this computer's isn't to be downloaded.)
         if let Some(file) = person_look::file_of(&url).filter(|_| !self.audio.cache.contains_key(&url)) {
             match std::fs::read(file) {
@@ -2006,7 +2282,8 @@ impl RustCord {
                     field(ui, t, "Artist", &mut bio.artist, "Artist", 80);
                     picture_field(ui, t, desk, bio, &Sight::none(), Slot::Cover, "Cover", &mut asks);
                     picture_field(ui, t, desk, bio, &Sight::none(), Slot::Song, "Song file or link", &mut asks);
-                    note(ui, t, "A sound file (MP3, OGG, WAV, FLAC, M4A) plays right here. A YouTube, Spotify or SoundCloud link opens in your browser.");
+                    note(ui, t, "A sound file of yours (MP3, OGG, WAV, FLAC, M4A) plays whole. Of a song that is found, or a YouTube or Spotify link, half a minute plays here.");
+                    switch(ui, t, "Show the words", "The song's words under it while it plays, line by line with a whole song. From LRCLIB.", &mut bio.lyrics);
                 }
                 Page::Order => order_page(ui, t, bio),
             }
@@ -2510,12 +2787,27 @@ fn rank_fields(ui: &mut Ui, t: &Theme, bit: &mut Bit) {
     ui.add_space(8.0);
     if let Some(game) = game {
         let ranks: Vec<(usize, &str)> = RANKS[game].1.iter().enumerate().map(|(i, r)| (i, r.0)).collect();
-        if let Some(i) = choice(ui, t, &ranks, rank_of(bit).0) {
-            bit.text = ranks[i].1.to_owned();
+        let now = rank_of(bit).0;
+        let step = step_of(bit);
+        if let Some(i) = choice(ui, t, &ranks, now) {
+            bit.text = match step.filter(|_| steps(game, i) > 0) {
+                Some(s) => format!("{} {}", ranks[i].1, s.min(steps(game, i))),
+                None => ranks[i].1.to_owned(),
+            };
+        }
+        let count = steps(game, now);
+        if count > 0 {
+            ui.add_space(8.0);
+            let names: Vec<(u8, String)> = (1..=count).map(|s| (s, s.to_string())).collect();
+            let names: Vec<(u8, &str)> = names.iter().map(|(s, n)| (*s, n.as_str())).collect();
+            if let Some(s) = choice(ui, t, &names, step.unwrap_or(0)) {
+                bit.text = format!("{} {s}", ranks[now].1);
+            }
         }
     }
     field(ui, t, "Game", &mut bit.title, "Any game", 40);
     field(ui, t, "Rank", &mut bit.text, "e.g. Diamond 2", 40);
+    field(ui, t, "Picture link (optional)", &mut bit.picture, "https://…", 500);
     amounts(ui, t, &mut [("Points in this rank", &mut bit.points, 100.0, percent)]);
 }
 
@@ -3549,6 +3841,38 @@ mod tests {
     #[test]
     fn hours_are_read_as_people_type_them() {
         assert_eq!(["5", " 2.5 ", "٢٤", "١٫٥", "", "-3", "NaN", "many"].map(hours_of), [5.0, 2.5, 24.0, 1.5, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_rank_has_the_games_own_picture() {
+        let art = |title: &str, text: &str| rank_art(&Bit { title: title.into(), text: text.into(), ..Bit::default() }).map(|a| a.0.rsplit('/').take(2).collect::<Vec<_>>().join(" "));
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(art("VALORANT", "Iron 1"), some("largeicon.png 3"));
+        assert_eq!(art("VALORANT", "Immortal 2"), some("largeicon.png 25"));
+        assert_eq!(art("VALORANT", "Radiant"), some("largeicon.png 27"));
+        assert_eq!(art("Rocket League", "Grand Champion 3"), some("s4-21.png ranks"));
+        assert_eq!(art("Rocket League", "Supersonic Legend"), some("s4-22.png ranks"));
+        assert_eq!(art("League of Legends", "Grandmaster"), some("emblem-grandmaster.png ranked-emblem"));
+        assert_eq!((art("Apex Legends", "Predator"), art("Apex Legends", "Gold 4")), (some("apexpredator1.png ranks"), some("gold4.png ranks")));
+        assert_eq!((art("CS2", "5,000 - 9,999"), art("Any", "Gold 1")), (None, None));
+    }
+
+    #[test]
+    fn a_songs_words_are_timed_only_for_the_whole_song() {
+        let found = serde_json::json!([{ "trackName": "Other", "duration": 91.0, "plainLyrics": "no" }, { "trackName": "Name (feat. X)", "artistName": "Who", "duration": 90.0, "syncedLyrics": "[ar: x]\n[00:10.50] two\n[00:01.00][00:20.00] one\n", "plainLyrics": "one\ntwo" }]);
+        let of = |secs: u64| words_in(&found, "Name Who", Some(Duration::from_secs(secs))).unwrap();
+        assert_eq!(of(91).lines, [(1.0, "one".to_owned()), (10.5, "two".to_owned()), (20.0, "one".to_owned())]);
+        assert!(of(91).timed && !of(30).timed && !of(200).timed);
+        assert_eq!(of(30).lines.len(), 2);
+        assert!(words_in(&serde_json::json!([]), "k", None).is_none());
+        assert!(words_in(&found, "Something else", None).is_none());
+        assert_eq!((same_song("Who - Name (Official Video) WhoVEVO", "Name", "Who"), same_song("Name Me", "Name", "Who"), same_song("Name", "Names", "")), (2, 1, 0));
+        // Only a clip of this very song is played for a page of it.
+        let mut bio = Bio { song: "Name".into(), artist: "Who".into(), music: "https://youtu.be/x".into(), clip: "https://a.b/c.m4a".into(), clip_of: "Name Who".into(), ..Bio::default() };
+        assert_eq!(playable(&bio), "https://a.b/c.m4a");
+        assert_eq!(song_words(&bio), "Name Who");
+        bio.song = "Other".into();
+        assert_eq!(playable(&bio), "https://youtu.be/x");
     }
 
     #[test]

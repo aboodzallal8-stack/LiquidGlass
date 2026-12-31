@@ -582,7 +582,9 @@ impl TextureLoader for LruTextures {
 pub struct NetImages {
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
-    permits: Arc<tokio::sync::Semaphore>,
+    /// Slots for Discord's own pictures, and for all others: a site that
+    /// hangs must not keep avatars and badges waiting.
+    permits: [Arc<tokio::sync::Semaphore>; 2],
     cache: Arc<Mutex<HashMap<String, Entry>>>,
     /// On-disk copies of downloaded images (avatars, icons, emoji…), so the
     /// next launch shows them without downloading.
@@ -808,11 +810,18 @@ impl Fetcher {
     }
 }
 
+/// Whether a picture is on one of Discord's own hosts.
+fn from_discord(url: &str) -> bool {
+    let host = url.trim_start_matches("https://").split('/').next().unwrap_or_default();
+    ["discord.com", "discordapp.com", "discordapp.net"].iter().any(|d| host == *d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')))
+}
+
 /// The client pictures are downloaded with.
 fn image_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(8))
         .pool_max_idle_per_host(MAX_CONCURRENT)
         // Only https addresses are fetched; a redirect can't lead to http.
         .redirect(discord::http::https_only_redirects())
@@ -934,7 +943,7 @@ impl NetImages {
         ctx.add_bytes_loader(Arc::new(Self {
             client,
             runtime,
-            permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT)),
+            permits: [(); 2].map(|()| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT))),
             cache,
             disk,
             last_sweep: Mutex::new(Instant::now()),
@@ -970,7 +979,7 @@ impl BytesLoader for NetImages {
         drop(cache);
 
         let (client, permits, cache, ctx, url) =
-            (self.client.clone(), self.permits.clone(), self.cache.clone(), ctx.clone(), uri.to_string());
+            (self.client.clone(), self.permits[usize::from(!from_discord(uri))].clone(), self.cache.clone(), ctx.clone(), uri.to_string());
         let disk = self.disk.clone();
         self.runtime.spawn(async move {
             // On disk from an earlier run? Then no download at all.
@@ -1002,8 +1011,8 @@ impl BytesLoader for NetImages {
                 return;
             }
             let sent = std::time::Instant::now();
-            let result = async {
-                let mut resp = client.get(crate::ui::glass::net::at(&url)).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
+            let get = async |url: &str| {
+                let mut resp = client.get(crate::ui::glass::net::at(url)).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
                 let mime = resp
                     .headers()
                     .get(reqwest::header::CONTENT_TYPE)
@@ -1013,8 +1022,12 @@ impl BytesLoader for NetImages {
                     return Err(Fetch::TooBig);
                 }
                 Ok((read_body(&mut resp).await?, mime))
+            };
+            let mut result = get(&url).await;
+            // A badge that Discord doesn't give: from a public copy of them.
+            if let (Err(Fetch::Net(_)), Some(copy)) = (&result, crate::ui::glass::badges::copy_of(&url)) {
+                result = get(&copy).await;
             }
-            .await;
             match &result {
                 Ok((bytes, _)) => discord::reqlog::record_media("GET", &url, sent, Some(200), bytes.len() as u64, None),
                 Err(Fetch::TooBig) => discord::reqlog::record_media("GET", &url, sent, Some(200), 0, Some("too big; not loaded".into())),

@@ -2460,6 +2460,7 @@ impl RustCord {
                 }
                 Err(e) => {
                     self.audio.waiting_for = None;
+                    self.bio_song_gone(&url);
                     self.toast(crate::i18n::trf("Couldn't download the file: {e}", &[("e", &e)]), true);
                 }
             },

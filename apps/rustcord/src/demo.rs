@@ -1565,6 +1565,15 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchBytes(url) if url.starts_with("https://cdn.discordapp.com/soundboard-sounds/") => {
                 em.emit(Event::Bytes { url, result: Ok(Arc::from(silent_sound())) });
             }
+            // (Clips of songs aren't Discord's.)
+            Command::FetchBytes(url) if url.starts_with("https://audio.itunes.apple.com/") => {
+                let (client, em) = (client.clone(), em.clone());
+                tokio::spawn(async move {
+                    let got = async { client.get(crate::ui::glass::net::at(&url)).send().await?.error_for_status()?.bytes().await };
+                    let result = got.await.map(|b| Arc::from(b.to_vec())).map_err(|e| e.to_string());
+                    em.emit(Event::Bytes { url, result });
+                });
+            }
             Command::FetchBytes(url) => {
                 let result = state
                     .files

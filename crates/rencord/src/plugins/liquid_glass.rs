@@ -841,6 +841,11 @@ pub struct Bio {
     pub cover: String,
     /// The song itself (a sound file, here or on the web), or a page it is on.
     pub music: String,
+    /// A clip of it that plays here when `music` is only a page, and of which song.
+    pub clip: String,
+    pub clip_of: String,
+    /// Its words are shown while it plays.
+    pub lyrics: bool,
     pub accent: Rgb,
     pub accent2: Rgb,
     /// Discord's avatar decoration, profile effect and nameplate (only you see them).
@@ -937,6 +942,9 @@ impl Default for Bio {
             artist: String::new(),
             cover: String::new(),
             music: String::new(),
+            clip: String::new(),
+            clip_of: String::new(),
+            lyrics: true,
             accent: [255, 255, 255],
             accent2: [14, 14, 18],
             effects: Effects::default(),

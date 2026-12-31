@@ -1422,7 +1422,9 @@ impl RustCord {
     /// should show changed. Games, Spotify and SoundCloud are left alone.
     pub fn custom_rpc_publish(&mut self) {
         self.custom_rpc_due = None;
-        let wanted = if self.sharing_activity() { self.custom_rpc_built.clone() } else { None };
+        // (Not only while Discord's "share my activity" is on, nor once its settings
+        // have come: this one isn't detected, you wrote it to be seen.)
+        let wanted = if self.do_not_track() { None } else { self.custom_rpc_built.clone() };
         if self.custom_rpc_sent == wanted {
             return;
         }

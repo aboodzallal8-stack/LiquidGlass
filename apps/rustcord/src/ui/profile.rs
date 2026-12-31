@@ -690,6 +690,10 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
 }
 
 /// Discord's --shadow-border + --shadow-high under a 300 px card.
+fn settings_text(of: &rencord::PluginSettings, key: &str) -> String {
+    of.text(key).trim().to_owned()
+}
+
 /// Where your panel was drawn last.
 pub(super) fn panel_id() -> egui::Id {
     egui::Id::new("user_panel_rect")
@@ -3427,21 +3431,44 @@ impl RustCord {
                 // (Discord shows it only with a channel's link.)
                 let mine = self.store.me_id().and_then(|me| self.profile_for(me, None)).and_then(|p| p.connected_accounts.iter().find(|a| a.kind == "twitch")).map(|a| a.name.clone());
                 let Some(mine) = mine else {
-                    return self.toast(crate::i18n::tr("Connect your Twitch to Discord first (Edit Profile → Add Connection), or put your channel's link in the CustomRPC plugin."), true);
+                    // (Where it can be written, with all else it says.)
+                    self.account_menu = None;
+                    self.glass.bio_live();
+                    self.open_glass_bio(&self.ctx.clone());
+                    return self.toast(crate::i18n::tr("Write your Twitch or YouTube link: “Streaming” needs one."), false);
                 };
                 self.rencord.set_setting(i, rpc::STREAM_LINK, Text(format!("https://twitch.tv/{mine}")));
             }
+            let said = settings_text(&self.rencord.entries()[i].settings, rpc::DETAILS);
             if name.trim().is_empty() {
                 self.rencord.set_setting(i, rpc::APP_NAME, Text("Twitch".into()));
             }
+            // (Its heading: without one there is nothing to read.)
+            if said.is_empty() {
+                self.rencord.set_setting(i, rpc::DETAILS, Text("Live".into()));
+            }
+            self.rencord.set_setting(i, rpc::ENABLE_PRESENCE, rencord::SettingValue::Bool(true));
             self.rencord.set_setting(i, rpc::TYPE, Text("streaming".into()));
             self.rencord.set_enabled(i, true);
             // (One at a time.)
             if std::mem::take(&mut self.prefs.vr) {
                 self.save_prefs();
             }
+            self.say_seen("Streaming");
         }
         self.custom_rpc_refresh();
+    }
+
+    /// Whether everybody sees an activity you just put up, or why not.
+    pub(super) fn say_seen(&mut self, what: &str) {
+        use crate::i18n::{tr, trf};
+        if self.do_not_track() {
+            self.toast(tr("Nobody sees it: the DoNotTrack plugin is on."), true);
+        } else if self.store.my_status == "invisible" {
+            self.toast(tr("Nobody sees it while you are Invisible."), true);
+        } else {
+            self.toast(trf("Everybody sees it on your profile now: {what}", &[("what", &tr(what))]), false);
+        }
     }
 
     /// All your statuses side by side, and Quiet Mode: the one you have glows.
@@ -3803,6 +3830,9 @@ impl RustCord {
             self.prefs.vr = !self.prefs.vr;
             self.save_prefs();
             self.custom_rpc_refresh();
+            if self.prefs.vr {
+                self.say_seen("Playing VR");
+            }
         }
         // Clicks inside the menu or its flyout don't close it.
         let clicked_outside = ctx.input(|i| {
