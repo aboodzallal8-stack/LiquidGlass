@@ -961,10 +961,14 @@ impl RustCord {
                 // a 0.497 black overlay), else --background-base-low.
                 // (Softer corners under a pill UI theme.)
                 let round = if ui_theme::current().pills() { 12.0 } else { 8.0 };
-                if !paint_theme_surface(ctx, ui.painter(), rect, round, surface::PANEL, &t) {
-                    ui.painter().rect_filled(rect, round, t.bg_secondary_alt);
+                ctx.data_mut(|d| d.insert_temp(profile::panel_id(), rect));
+                // (With LiquidGlass its top edge is pulled up, and your profile is in it.)
+                let sheet = rect.with_min_y(rect.top() - self.panel_pull(ctx));
+                if !paint_theme_surface(ctx, ui.painter(), sheet, round, surface::PANEL, &t) {
+                    ui.painter().rect_filled(sheet, round, t.bg_secondary_alt);
                 }
-                ui.painter().rect_stroke(rect, round, Stroke::new(1.0_f32, t.border_subtle));
+                ui.painter().rect_stroke(sheet, round, Stroke::new(1.0_f32, t.border_subtle));
+                self.paint_pulled(ui, sheet, rect);
                 let account = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 58.0), rect.max);
                 // Top down: the Spotify controller, the call, your account.
                 let spotify_h = self.spotify_panel_height();
@@ -983,6 +987,9 @@ impl RustCord {
                     ui.painter().hline(rect.x_range(), account.top(), Stroke::new(1.0_f32, t.border_subtle));
                 }
                 self.user_panel(ui, account, &t);
+                if glass::active() && self.account_menu.is_none() && profile::pull_handle(ui, rect.center_top()) {
+                    self.toggle_account_menu(rect.left_top());
+                }
                 gray_text(ui, false);
             });
     }

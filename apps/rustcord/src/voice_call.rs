@@ -970,6 +970,12 @@ impl VoiceUi {
     }
 }
 
+/// What others see in VR: an activity, "Playing VR". (Discord's own headset
+/// sign needs a client that says it is one, which gets accounts locked.)
+fn vr_activity() -> serde_json::Value {
+    serde_json::json!({ "application_id": "0", "name": "VR", "type": 0, "flags": 1 })
+}
+
 impl RustCord {
     /// The bitrate to send at in `channel`: its own setting, capped by its server's boost
     /// level, 64 kbit/s where it has none (DM calls).
@@ -1397,6 +1403,8 @@ impl RustCord {
     pub fn custom_rpc_refresh(&mut self) {
         self.custom_rpc_built = if self.demo {
             None
+        } else if self.prefs.vr {
+            Some(vr_activity())
         } else {
             self.rencord
                 .enabled(rencord::plugins::custom_rpc::ID)

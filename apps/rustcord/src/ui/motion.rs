@@ -208,7 +208,7 @@ impl Spec {
         match motion {
             Motion::Slide(slide) => Self { run: Run::Timed { secs_in: 0.2, secs_out: 0.1, quad: false }, scale: 1.0, slide, fade_in: false, ..plain },
             Motion::Modal => modal,
-            Motion::Rise => Self { run: Run::Springs { open: Spring::new(170.0, 22.0), close: Spring::new(320.0, 34.0) }, scale: 1.0, slide: egui::vec2(0.0, rect.height() + 12.0), behind: true, ..plain },
+            Motion::Rise => Self { run: Run::Springs { open: Spring::new(170.0, 22.0), close: Spring::new(320.0, 34.0) }, scale: 1.0, slide: egui::vec2(0.0, rect.height()), behind: true, ..plain },
             // A backdrop (or a page as big as the window): no growing, and it
             // fades along with the modal on it.
             _ if covers(rect, screen) => Self { run: springs, scale: 1.0, ..plain },
@@ -382,6 +382,17 @@ fn faded(c: Color32, alpha: f32) -> Color32 {
     }
 }
 
+/// How far in `layer` is (0 to 1, a little more on a spring) and its place, on
+/// its way out too: for what moves with it.
+pub fn at(ctx: &egui::Context, layer: LayerId) -> Option<(f32, Rect)> {
+    let now = clock(ctx);
+    STATE.with(|s| {
+        let s = s.borrow();
+        let open = s.open.get(&layer).map(|o| (o.spec.sample(true, o.from, (now - o.since) as f32).0, o.rect));
+        open.or_else(|| s.ghosts.iter().find(|g| g.layer == layer).map(|g| (g.spec.sample(false, g.from, (now - g.since) as f32).0, g.rect)))
+    })
+}
+
 /// Run once per frame, after everything is drawn.
 pub fn end_frame(ctx: &egui::Context) {
     if !enabled() {
@@ -457,7 +468,7 @@ pub fn end_frame(ctx: &egui::Context) {
                     list.transform(transform);
                     if spec.behind {
                         for i in 0..count {
-                            list.mutate_shape(ShapeIdx(i), |c| c.clip_rect.max.y = c.clip_rect.max.y.min(rect.bottom() + 3.0));
+                            list.mutate_shape(ShapeIdx(i), |c| c.clip_rect.max.y = c.clip_rect.max.y.min(rect.bottom()));
                         }
                     }
                     moving = true;
@@ -492,7 +503,7 @@ pub fn end_frame(ctx: &egui::Context) {
                     shape.transform(transform);
                     let mut clip = transform.mul_rect(c.clip_rect);
                     if gh.spec.behind {
-                        clip.max.y = clip.max.y.min(gh.rect.bottom() + 3.0);
+                        clip.max.y = clip.max.y.min(gh.rect.bottom());
                     }
                     list.add(clip, shape);
                 }
@@ -554,7 +565,7 @@ mod tests {
         let spec = Spec::of(Motion::Rise, Order::Foreground, rect, Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0)), false);
         for arriving in [true, false] {
             let (from, alpha) = spec.at(0.0, rect, arriving);
-            assert!((from * rect.min).y > rect.bottom() && alpha == 1.0, "all of it is below its foot, where nothing of it shows");
+            assert!((from * rect.min).y == rect.bottom() && alpha == 1.0, "all of it is below its foot, where nothing of it shows, and its top is the edge that is pulled");
             assert_eq!(spec.at(1.0, rect, arriving).0, TSTransform::IDENTITY);
         }
     }

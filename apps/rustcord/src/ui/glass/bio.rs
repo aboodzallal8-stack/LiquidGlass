@@ -174,11 +174,11 @@ const PAGES: [(Page, &str); 12] = [
 
 /// A picture found: how it is shown in the gallery, and what is taken.
 #[derive(Clone)]
-struct Found {
-    thumb: String,
-    full: String,
+pub(super) struct Found {
+    pub thumb: String,
+    pub full: String,
     /// How large it is, where that is known.
-    size: [u32; 2],
+    pub size: [u32; 2],
 }
 
 /// The gallery under a picture's field.
@@ -821,7 +821,7 @@ fn white(a: u8) -> Color32 {
 const PAD: f32 = 18.0;
 const AVATAR: f32 = 68.0;
 const TILE: f32 = 58.0;
-const SONG: f32 = 96.0;
+const SONG: f32 = 132.0;
 
 /// Draws the profile in `area`, as large as fits up to `most` times its size.
 fn profile(ui: &mut Ui, area: Rect, s: &Shown, most: f32) -> (Option<Act>, Rect) {
@@ -1073,6 +1073,19 @@ pub(in crate::ui) fn on_card(ui: &mut Ui, bio: &Bio, store: &crate::store::Store
         ui.add_space(10.0);
         ui.allocate_exact_size(vec2(w, h), Sense::hover()).0
     };
+    // What is on it comes in one after another when the card opens.
+    let (ctx, seen) = (ui.ctx().clone(), ui.id().with("bio_card_in"));
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<u64>(seen.with("pass")), pass)) + 1 < pass {
+        crate::ui::motion::start(&ctx, seen);
+    }
+    let come = crate::ui::motion::progress(&ctx, seen, crate::ui::motion::Spring::new(90.0, 19.0));
+    let step_in = |ui: &mut Ui, i: usize, r: Rect| {
+        let e = (come * 2.2 - 0.2 * i.min(6) as f32).clamp(0.0, 1.0);
+        let mut one = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("bio_card_part", i)));
+        one.set_opacity(e);
+        (one, r.translate(vec2(0.0, (1.0 - e) * 22.0)))
+    };
     let clocks = bio.clocks.iter().filter(|_| bio.clock && bio.card.shows(CardPart::Clock)).map(clock_tile);
     let bits = bio.bits.iter().filter(|_| bio.card.shows(CardPart::Bits)).map(|b| bit_tile(b, store));
     for (i, pair) in clocks.chain(bits).collect::<Vec<_>>().chunks(2).enumerate() {
@@ -1080,7 +1093,8 @@ pub(in crate::ui) fn on_card(ui: &mut Ui, bio: &Bio, store: &crate::store::Store
         let wide = (w - 8.0 * (pair.len() - 1) as f32) / pair.len() as f32;
         for (j, tile) in pair.iter().enumerate() {
             let r = Rect::from_min_size(r.min + vec2(j as f32 * (wide + 8.0), 0.0), vec2(wide, r.height()));
-            tile_ui(ui, r, tile, bio, k, 90 + i * 2 + j);
+            let (mut one, r) = step_in(ui, i * 2 + j, r);
+            tile_ui(&mut one, r, tile, bio, k, 90 + i * 2 + j);
         }
     }
     if (!bio.song.trim().is_empty() || !bio.music.trim().is_empty()) && bio.card.shows(CardPart::Song) {
@@ -1365,8 +1379,9 @@ fn wave_of(song: &str, count: usize) -> Vec<f32> {
         .collect()
 }
 
-/// The music player: the record comes out of its sleeve and turns as it plays,
-/// and the song's wave is where it is, for real, and moves with what is heard.
+/// The music player: a record on its turntable, with the sound standing around
+/// it as rays, its arm on it while it plays, and the song's wave over its own
+/// reflection, which is where the song is, for real.
 fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
     let bio = s.bio;
     let ctx = ui.ctx().clone();
@@ -1388,7 +1403,7 @@ fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
     let going = ctx.animate_bool_with_time_and_easing(id.with("going"), s.song.playing && moves, 0.7, crate::ui::motion::ease_out);
     let level = |i: usize, gain: f32| ctx.animate_value_with_time(id.with(("level", i)), heard(s.levels[i], gain), 0.09) * going;
     let [low, middle, high] = [level(0, 2.6), level(1, 3.2), level(2, 6.0)];
-    let p = ui.painter().clone();
+    let p = ui.painter().with_clip_rect(r.expand(2.0).intersect(ui.clip_rect()));
     // Its colours are its cover's.
     let cover = bio.cover.trim();
     let tones = ctx.data(|d| d.get_temp::<[Rgb; 4]>(Id::new(("cover", cover)))).or_else(|| {
@@ -1398,95 +1413,130 @@ fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
     });
     let accent = tones.map_or(rgb(bio.accent), |t| rgb(t[1]).lerp_to_gamma(Color32::WHITE, 0.45));
     let deep = tones.map_or(Color32::from_rgb(22, 22, 28), |t| rgb(t[0]).lerp_to_gamma(Color32::BLACK, 0.45));
+    let time = ctx.input(|i| i.time) as f32;
     panel(ui, r, bio, k, s.frost);
     let round = (bio.round * k).min(r.height() / 2.0);
-    p.extend(media_shapes(&ctx, r, Rounding::same(round), cover, [50.0, 50.0, 220.0], false, false));
-    p.add(super::blend(r, Rounding::same(round), [deep.gamma_multiply(0.72), Color32::from_black_alpha(225)], vec2(1.0, 0.35)));
+    p.extend(media_shapes(&ctx, r, Rounding::same(round), cover, [50.0, 50.0, 260.0], false, false));
+    p.add(super::blend(r, Rounding::same(round), [deep.gamma_multiply(0.62), Color32::from_black_alpha(235)], vec2(1.0, 0.25)));
     p.rect_stroke(r, round, Stroke::new(1.0 + 1.2 * k * bio.edge / 100.0, accent.gamma_multiply((bio.edge / 100.0 * 0.6 + low * 0.5).min(1.0))));
 
     let url = bio.music.trim();
     let own = plays_here(url);
-    // The sleeve, and the record in it.
-    let sleeve = Rect::from_min_size(r.min + Vec2::splat(10.0 * k), Vec2::splat(r.height() - 20.0 * k));
+    let big = r.height() / 2.0 - 17.0 * k;
+    let disc = pos2(r.left() + r.height() / 2.0, r.center().y);
     let dt = ctx.input(|i| i.stable_dt).min(0.1);
     let angle = ctx.data_mut(|d| {
         let angle = d.get_temp_mut_or_default::<f32>(id.with("angle"));
         *angle = (*angle + dt * going * 2.4) % std::f32::consts::TAU;
         *angle
     });
-    let out = 0.1 + 0.32 * going;
-    let disc = sleeve.center() + vec2(sleeve.width() * out, 0.0);
-    record(ui, disc, sleeve.height() * 0.46 * (1.0 + low * 0.03), cover, angle - (1.0 - come) * 5.0, accent);
-    for i in 1..=5 {
-        p.rect_stroke(sleeve.expand(i as f32 * 1.4 * k), 9.0 * k + i as f32 * 1.4 * k, Stroke::new(1.5 * k, accent.gamma_multiply(0.2 * low / i as f32)));
+    // Its light on what is behind it.
+    for i in 1..=7 {
+        p.circle_filled(disc, big + i as f32 * 3.4 * k * (1.0 + 0.5 * low), accent.gamma_multiply(0.035 + 0.05 * low));
     }
-    p.rect_filled(sleeve.translate(vec2(1.5, 1.0) * k), 9.0 * k, Color32::from_black_alpha(90));
-    if !media(ui, sleeve, Rounding::same(9.0 * k), cover, Bio::MIDDLE, false) {
-        plain(ui, sleeve, 9.0 * k, accent.lerp_to_gamma(Color32::from_rgb(30, 30, 40), 0.65));
-        p.text(sleeve.center(), Align2::CENTER_CENTER, "\u{266a}", FontId::proportional(30.0 * k), Color32::WHITE);
+    // The sound as rays: low notes below, high ones above, the same on both sides.
+    const RAYS: usize = 72;
+    let shape = wave_of(url, RAYS / 2);
+    for i in 0..RAYS {
+        let from_foot = i.min(RAYS - 1 - i);
+        let share = from_foot as f32 / (RAYS / 2) as f32;
+        let loud = if share < 0.35 { low } else if share < 0.7 { middle } else { high };
+        let dance = loud * (0.6 + 0.4 * (time * 8.0 + from_foot as f32 * 1.7).sin());
+        let long = (1.5 + 11.0 * dance * shape[from_foot].max(0.45)) * k;
+        let turn = Vec2::angled(std::f32::consts::FRAC_PI_2 + (i as f32 + 0.5) / RAYS as f32 * std::f32::consts::TAU);
+        let color = accent.lerp_to_gamma(Color32::WHITE, 0.5 * dance).gamma_multiply(0.3 + 0.7 * going);
+        p.line_segment([disc + turn * (big + 3.0 * k), disc + turn * (big + 3.0 * k + long)], Stroke::new(1.7 * k, color));
     }
-    p.rect_stroke(sleeve, 9.0 * k, Stroke::new(1.0_f32, white(50)));
+    record(ui, disc, big * (1.0 + low * 0.025), cover, angle - (1.0 - come) * 5.0, accent);
+    // Notes that rise from it.
+    for i in 0..4 {
+        let way = (time * 0.28 + i as f32 * 0.25).fract();
+        let at = disc + vec2((way * 7.0 + i as f32 * 2.1).sin() * 9.0 * k + (i as f32 - 1.5) * 17.0 * k, big * (0.4 - 1.5 * way));
+        p.text(at, Align2::CENTER_CENTER, if i % 2 == 0 { "\u{266a}" } else { "\u{266b}" }, FontId::proportional((9.0 + 5.0 * way) * k), Color32::WHITE.gamma_multiply(going * (way * std::f32::consts::PI).sin() * 0.55));
+    }
+    // The arm: beside it at rest, on it while it plays, and further in as the song goes.
+    let part_done = s.song.duration.filter(|l| !l.is_zero()).map_or(0.0, |l| (s.song.position.as_secs_f32() / l.as_secs_f32()).min(1.0));
+    let foot = disc + vec2(big * 0.98, -big * 0.92);
+    let swing = 1.42 + going * (0.36 + 0.2 * part_done);
+    let elbow = foot + Vec2::angled(swing) * big * 0.95;
+    let head = elbow + Vec2::angled(swing + 0.42) * big * 0.3;
+    for (off, color, wide) in [(vec2(1.2, 1.8) * k, Color32::from_black_alpha(110), 3.0), (Vec2::ZERO, Color32::from_rgb(196, 200, 210), 2.4)] {
+        p.add(Shape::line(vec![foot + off, elbow + off, head + off], Stroke::new(wide * k, color)));
+    }
+    p.line_segment([head, head + Vec2::angled(swing + 0.42) * 6.0 * k], Stroke::new(5.0 * k, Color32::from_rgb(232, 234, 240)));
+    p.circle(foot, 6.0 * k, Color32::from_rgb(52, 54, 62), Stroke::new(1.5 * k, Color32::from_rgb(186, 190, 200)));
+    p.circle_filled(foot, 2.0 * k, Color32::from_rgb(226, 228, 236));
 
-    let button = Rect::from_center_size(pos2(r.right() - 29.0 * k, r.top() + 31.0 * k), Vec2::splat(36.0 * k));
+    // Pressed in the middle of the record.
+    let button = Rect::from_center_size(disc, Vec2::splat(38.0 * k));
     let mut act = None;
     if own || url.starts_with("http") {
-        let hit = ui.interact(button, id.with("play"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let hit = ui.interact(Rect::from_center_size(disc, Vec2::splat(big * 1.5)), id.with("play"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let over = ctx.animate_bool_with_time(id.with("over"), hit.hovered(), 0.14);
         let press = if hit.is_pointer_button_down_on() { 0.9 } else { 1.0 };
-        let shown = Rect::from_center_size(button.center(), button.size() * (1.0 + 0.1 * over) * press);
+        let shown = Rect::from_center_size(button.center(), button.size() * (1.0 + 0.12 * over) * press);
+        // (While it plays it steps back until the pointer comes.)
+        let there = 1.0 - 0.75 * going * (1.0 - over);
         for i in 1..=4 {
-            p.circle_stroke(shown.center(), shown.width() / 2.0 + i as f32 * 1.6 * k, Stroke::new(1.6 * k, accent.gamma_multiply((0.12 + 0.35 * low) / i as f32)));
+            p.circle_stroke(shown.center(), shown.width() / 2.0 + i as f32 * 1.6 * k, Stroke::new(1.6 * k, accent.gamma_multiply(there * (0.12 + 0.35 * low) / i as f32)));
         }
-        plain(ui, shown, shown.width() / 2.0, accent.lerp_to_gamma(Color32::WHITE, 0.55 + 0.45 * over));
+        p.add(super::blend(shown, Rounding::same(shown.width() / 2.0), [Color32::WHITE.gamma_multiply(there), accent.lerp_to_gamma(Color32::WHITE, 0.35).gamma_multiply(there)], vec2(0.4, 1.0)));
         // (A page isn't played here: an arrow out, not a play button.)
         let glyph = if !own { icon::OPEN_EXTERNAL } else if s.song.playing { icon::PAUSE } else { icon::PLAY };
-        p.text(shown.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0 * k * press), Color32::from_rgb(16, 16, 18));
+        p.text(shown.center(), Align2::CENTER_CENTER, glyph, icon_font(17.0 * k * press), Color32::from_rgb(16, 16, 18).gamma_multiply((there - 0.25) / 0.75));
         let hint = if !own { "Opens in your browser" } else if s.song.playing { "Pause" } else { "Play" };
         if hit.on_hover_text(tr(hint)).clicked() {
             act = Some(if own { Act::Song } else { Act::Open(url.to_owned()) });
         }
     }
 
-    let x = disc.x.max(sleeve.right()) + sleeve.height() * (0.46 - 0.36 * (1.0 - going)) * out.min(0.42) / 0.42 + 14.0 * k;
-    let end = button.left() - 8.0 * k;
+    let x = foot.x + 16.0 * k;
+    let end = r.right() - 14.0 * k;
     let title = if bio.song.trim().is_empty() { tr("Music") } else { bio.song.trim() };
-    let title = p.layout_no_wrap(title.to_owned(), bold_font(15.5 * k), Color32::WHITE);
-    let top = r.top() + if own { 13.0 * k } else { 24.0 * k };
+    let title = p.layout_no_wrap(title.to_owned(), bold_font(17.0 * k), Color32::WHITE);
+    let top = r.top() + if own { 17.0 * k } else { 40.0 * k };
     // (A name longer than its place goes round while the song plays.)
     let room = Rect::from_min_max(pos2(x, top - 2.0), pos2(end, top + title.size().y + 2.0));
     let lane = p.with_clip_rect(room.intersect(ui.clip_rect()));
     let round_by = title.size().x + 28.0 * k;
     let along = if title.size().x > room.width() { (ctx.input(|i| i.time) as f32 * 26.0 * k * going) % round_by } else { 0.0 };
-    let still = if along > 0.0 { title.clone() } else { line(ui, title.text(), bold_font(15.5 * k), Color32::WHITE, end - x) };
+    let still = if along > 0.0 { title.clone() } else { line(ui, title.text(), bold_font(17.0 * k), Color32::WHITE, end - x) };
     lane.galley(pos2(x - along, top), still, Color32::WHITE);
     if along > 0.0 {
         lane.galley(pos2(x - along + round_by, top), title.clone(), Color32::WHITE);
     }
-    let artist = line(ui, bio.artist.trim(), medium(12.0 * k), accent, end - x);
+    let artist = line(ui, bio.artist.trim(), medium(12.5 * k), accent, end - x);
     p.galley(pos2(x, top + title.size().y + 1.0), artist, accent);
     if own {
-        let (at, long) = (s.song.position, s.song.duration);
-        let done = long.filter(|l| !l.is_zero()).map_or(0.0, |l| (at.as_secs_f32() / l.as_secs_f32()).min(1.0));
-        let bar = Rect::from_min_max(pos2(x, r.bottom() - 36.0 * k), pos2(r.right() - 12.0 * k, r.bottom() - 20.0 * k));
-        let hit = ui.interact(bar.expand2(vec2(0.0, 5.0)), id.with("seek"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let (at, long, done) = (s.song.position, s.song.duration, part_done);
+        // (`bar` is what stands on the water; its reflection is under it.)
+        let bar = Rect::from_min_max(pos2(x, r.bottom() - 66.0 * k), pos2(end, r.bottom() - 40.0 * k));
+        let hit = ui.interact(bar.expand2(vec2(0.0, 8.0)), id.with("seek"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
         let over = hit.hover_pos().map(|at| (at.x - bar.left()) / bar.width());
-        let step = 4.6 * k;
+        let step = 4.4 * k;
         let count = (bar.width() / step) as usize;
-        let time = ctx.input(|i| i.time) as f32;
         for (i, tall) in wave_of(url, count).into_iter().enumerate() {
             let share = i as f32 / count as f32;
             // Low notes move its left, high ones its right.
             let loud = if share < 0.4 { low } else if share < 0.75 { middle } else { high };
             let dance = going * loud * (0.55 + 0.45 * (time * 9.0 + i as f32 * 1.9).sin());
-            let high = (bar.height() * (tall * (1.0 - 0.35 * going) + dance)).clamp(2.5 * k, bar.height() * 1.25);
+            let high = (bar.height() * (tall * (0.85 - 0.3 * going) + dance * 0.8)).clamp(2.5 * k, bar.height());
             let played = share <= done && done > 0.0;
-            let color = if played { accent } else if over.is_some_and(|o| share <= o) { white(150) } else { white(80) };
-            p.rect_filled(Rect::from_center_size(pos2(bar.left() + (i as f32 + 0.5) * step, bar.center().y), vec2(2.8 * k, high)), 1.4 * k, color);
+            let color = if played { accent.lerp_to_gamma(Color32::WHITE, 0.55 * share / done.max(0.01)) } else if over.is_some_and(|o| share <= o) { white(150) } else { white(80) };
+            let one = Rect::from_min_max(pos2(bar.left() + i as f32 * step, bar.bottom() - high), pos2(bar.left() + i as f32 * step + 2.8 * k, bar.bottom()));
+            p.rect_filled(one, 1.4 * k, color);
+            p.add(super::blend(Rect::from_min_size(pos2(one.left(), bar.bottom() + 1.5 * k), vec2(one.width(), high * 0.45)), Rounding::ZERO, [color.gamma_multiply(0.4), Color32::TRANSPARENT], vec2(0.0, 1.0)));
         }
-        let small = |x: f32, align: Align2, d: Option<Duration>| p.text(pos2(x, r.bottom() - 10.0 * k), align, d.map_or("-:--".into(), crate::audio::fmt_time), FontId::proportional(10.0 * k), white(190));
+        if done > 0.0 {
+            let now = pos2(bar.left() + bar.width() * done, bar.bottom());
+            for (size, alpha) in [(9.0, 0.12), (6.0, 0.25), (3.2, 1.0)] {
+                p.circle_filled(now, size * k * (1.0 + 0.25 * low), accent.lerp_to_gamma(Color32::WHITE, 0.6).gamma_multiply(alpha));
+            }
+        }
+        let small = |x: f32, align: Align2, d: Option<Duration>| p.text(pos2(x, r.bottom() - 16.0 * k), align, d.map_or("-:--".into(), crate::audio::fmt_time), FontId::proportional(10.0 * k), white(190));
         small(bar.left(), Align2::LEFT_CENTER, Some(at));
         small(bar.right(), Align2::RIGHT_CENTER, long);
-        if let Some(to) = hit.interact_pointer_pos().filter(|_| hit.clicked() && long.is_some()) {
+        if let Some(to) = hit.interact_pointer_pos().filter(|_| (hit.clicked() || hit.drag_stopped()) && long.is_some()) {
             act = Some(Act::Seek((to.x - bar.left()) / bar.width()));
         }
         if s.song.playing || going > 0.0 {
@@ -1705,13 +1755,7 @@ impl RustCord {
         };
         g.placed = g.found.len();
         desk.guilds = self.store.guild_order.iter().filter_map(|id| Some((*id, self.store.guilds.get(id)?.guild.name.clone()))).collect();
-        let mut channels: Vec<(Sku, String)> = self.store.channels.values().filter(|c| matches!(c.kind, 0 | 5) && !c.nsfw && c.guild_id.is_some() && !self.store.is_hidden(c)).filter_map(|c| {
-            let name = c.name.as_ref().filter(|n| is_for_pictures(n))?;
-            Some((c.id, format!("{name} · {}", self.store.guilds.get(&c.guild_id?)?.guild.name)))
-        }).collect();
-        channels.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
-        channels.truncate(60);
-        desk.channels = channels;
+        desk.channels = picture_rooms(&self.store).into_iter().take(60).map(|(id, _, name)| (id, name)).collect();
         self.ctx.request_repaint_after(Duration::from_millis(1300));
     }
 
@@ -2340,11 +2384,22 @@ fn like_url(bio: &Bio, slot: Option<Slot>, me: Option<&User>) -> Option<String> 
 /// The pictures in a page of a channel's messages, and the oldest message of it.
 fn pictures_in(page: &Value) -> (Vec<Found>, Option<Sku>) {
     let messages = page.as_array().map(Vec::as_slice).unwrap_or_default();
-    let of = |a: &Value| {
-        let (url, proxy) = (a["url"].as_str()?, a["proxy_url"].as_str()?);
+    (messages.iter().flat_map(pictures_of).collect(), oldest_of(messages))
+}
+
+pub(super) fn oldest_of(messages: &[Value]) -> Option<Sku> {
+    messages.last().and_then(|m| m["id"].as_str()?.parse().ok()).map(Sku)
+}
+
+/// The pictures of a message: those sent in it, and those a bot put in a box.
+pub(super) fn pictures_of(message: &Value) -> Vec<Found> {
+    let of = |a: &Value, sent: bool| {
+        let proxy = a["proxy_url"].as_str()?;
+        let url = if sent { a["url"].as_str()? } else { proxy };
         let size = [a["width"].as_u64()? as u32, a["height"].as_u64()? as u32];
         let kind = ending(url);
-        if !PICTURES.contains(&kind.as_str()) || !url.starts_with("https://cdn.discordapp.com/") || size.contains(&0) {
+        let discords = ["https://cdn.discordapp.com/", "https://media.discordapp.net/", "https://images-ext-1.discordapp.net/", "https://images-ext-2.discordapp.net/"].iter().any(|d| url.starts_with(d));
+        if !PICTURES.contains(&kind.as_str()) || !discords || size.contains(&0) {
             return None;
         }
         // (One that moves is shown as it is; of the others a small one will do.)
@@ -2352,14 +2407,25 @@ fn pictures_in(page: &Value) -> (Vec<Found>, Option<Sku>) {
         let thumb = if matches!(kind.as_str(), "gif" | "mp4") { proxy.to_owned() } else { format!("{}{}width={}&height={}", proxy.trim_end_matches('&'), if proxy.contains('?') { "&" } else { "?" }, (size[0] as f32 * k) as u32, (size[1] as f32 * k) as u32) };
         Some(Found { thumb, full: url.to_owned(), size })
     };
-    let found = messages.iter().flat_map(|m| m["attachments"].as_array().into_iter().flatten()).filter_map(of).collect();
-    (found, messages.last().and_then(|m| m["id"].as_str()?.parse().ok()).map(Sku))
+    let all = |key: &str| message[key].as_array().into_iter().flatten().collect::<Vec<_>>();
+    all("attachments").into_iter().filter_map(|a| of(a, true)).chain(all("embeds").into_iter().filter_map(|e| of(&e["image"], false))).collect()
 }
 
 /// Whether a channel's name says that people send profile pictures in it.
-fn is_for_pictures(name: &str) -> bool {
+pub(super) fn is_for_pictures(name: &str) -> bool {
     let name = name.to_lowercase();
     ["pfp", "avatar", "icon", "banner", "gif", "wallpaper", "matching", "aesthetic", "anime-pic", "افتار", "أفتار", "بنر", "صور", "خلفيات", "رمزيات", "بروفايل"].iter().any(|w| name.contains(w))
+}
+
+/// The channels of your servers that you can see and people send profile
+/// pictures in: each with its server, and as "pfp · Server".
+pub(super) fn picture_rooms(store: &crate::store::Store) -> Vec<(Sku, Sku, String)> {
+    let mut rooms: Vec<_> = store.channels.values().filter(|c| matches!(c.kind, 0 | 5) && !c.nsfw && !store.is_hidden(c)).filter_map(|c| {
+        let (name, guild) = (c.name.as_ref().filter(|n| is_for_pictures(n))?, c.guild_id?);
+        Some((c.id, guild, format!("{name} · {}", store.guilds.get(&guild)?.guild.name)))
+    }).collect();
+    rooms.sort_by(|a, b| a.2.cmp(&b.2).then(a.0.cmp(&b.0)));
+    rooms
 }
 
 /// Takes the picture at `url` to this computer, on a thread: Discord's links

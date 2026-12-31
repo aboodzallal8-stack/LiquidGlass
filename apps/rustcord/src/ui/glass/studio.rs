@@ -20,6 +20,7 @@ use super::control::dress;
 use super::picker::Ask;
 use super::shelf::Place;
 use super::{rgb, shelf};
+use discord::Id as Sku;
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::i18n::{tr, trf};
@@ -64,6 +65,11 @@ impl Set {
     pub fn same(&self, other: &Set) -> bool {
         let of = |p: &Option<Pic>| p.as_ref().map(|p| p.full.clone());
         of(&self.avatar) == of(&other.avatar) && of(&self.banner) == of(&other.banner)
+    }
+
+    /// Its links end after a day, as Discord's do: not one to keep.
+    pub fn fades(&self) -> bool {
+        self.pics().any(|p| p.full.contains(".discordapp."))
     }
 
     fn pics(&self) -> impl Iterator<Item = &Pic> {
@@ -158,7 +164,29 @@ pub struct Studio {
     /// Pictures on their way to the profile editor: which, and those here.
     using: Option<(Set, HashMap<String, Result<Vec<u8>, String>>)>,
     started: bool,
+    /// The picture channels of your servers, and how reading them goes.
+    rooms: Vec<Room>,
+    /// Those of this server only.
+    only: Option<Sku>,
+    /// The one that is asked now, and how many more this time.
+    reading: Option<usize>,
+    left: usize,
 }
+
+/// A channel of a server you are in, read from its newest message back.
+struct Room {
+    id: Sku,
+    guild: Sku,
+    name: String,
+    before: Option<Sku>,
+    pages: u8,
+    done: bool,
+}
+
+/// Tag of a channel's messages, asked for the sets in them.
+const ROOM_TAG: &str = "studio-room:";
+/// So many channels are read at a press, one after another.
+const ROOMS: usize = 6;
 
 const KEEP_ANSWERS: Duration = Duration::from_secs(600);
 /// Pictures kept in memory: a few pages of results.
@@ -181,6 +209,8 @@ enum Asked {
     Mine { banners: bool },
     /// The folder of this computer.
     Folder,
+    /// The picture channels of your servers.
+    Servers,
 }
 
 /// What AniList is asked for.
@@ -530,6 +560,8 @@ impl Studio {
         self.open = None;
         self.started = true;
         (self.asked, self.page) = (Asked::Once, 1);
+        self.rooms.clear();
+        (self.reading, self.left) = (None, 0);
         self.pool.clear();
         self.sees = eyes::here();
     }
@@ -693,6 +725,10 @@ impl Studio {
                 self.ask_wallhaven(&mut jobs, "pool", words, colour);
             }
             Asked::Mine { banners } => self.ask_like_mine(banners, &mut jobs),
+            Asked::Servers => {
+                self.left = ROOMS;
+                self.ask_wallhaven(&mut jobs, "pool", "anime", None);
+            }
             Asked::Folder => {
                 self.found = self.from_folder();
                 let about = self.about();
@@ -842,6 +878,27 @@ impl Studio {
         for s in new {
             if !self.found.iter().any(|o| o.same(&s)) {
                 self.found.push(s);
+            }
+        }
+    }
+
+    /// What came of a channel: whole profiles first.
+    fn read(&mut self, i: usize, answer: Result<Value, String>) {
+        let room = &mut self.rooms[i];
+        room.pages += 1;
+        match answer {
+            Ok(page) => {
+                let messages = page.as_array().map(Vec::as_slice).unwrap_or_default();
+                room.before = super::bio::oldest_of(messages);
+                room.done = messages.len() < 100 || room.before.is_none();
+                let mut new = sent_sets(messages, &format!("# {}", room.name));
+                new.retain(|s| !self.found.iter().any(|o| o.same(s)));
+                self.found.extend(new);
+            }
+            // (One that can't be read isn't asked again.)
+            Err(e) => {
+                room.done = true;
+                self.errors.push(format!("# {}: {}", room.name, tr(&e)));
             }
         }
     }
@@ -1181,11 +1238,43 @@ impl RustCord {
         studio.pins.place = (!covered).then_some(rect);
     }
 
+    /// Reads the picture channels of the servers you are in, one at a time, for
+    /// the profiles sent in them.
+    fn studio_rooms(&mut self) {
+        if self.glass.studio.asked != Asked::Servers {
+            return;
+        }
+        if self.glass.studio.rooms.is_empty() {
+            let only = self.glass.studio.only;
+            self.glass.studio.rooms = super::bio::picture_rooms(&self.store).into_iter().map(|(id, guild, name)| Room { id, guild, done: only.is_some_and(|o| o != guild), name, before: None, pages: 0 }).collect();
+        }
+        if let Some(i) = self.glass.studio.reading {
+            let tag = format!("{ROOM_TAG}{}", self.glass.studio.rooms[i].id);
+            let Some(answer) = self.api_take(&tag) else { return };
+            let studio = &mut self.glass.studio;
+            studio.reading = None;
+            studio.read(i, answer);
+        }
+        let studio = &mut self.glass.studio;
+        // (The one read least is next.)
+        let next = studio.rooms.iter().enumerate().filter(|(_, r)| !r.done).min_by_key(|(i, r)| (r.pages, *i)).map(|(i, _)| i);
+        let Some(i) = next.filter(|_| studio.left > 0) else {
+            studio.left = 0;
+            return;
+        };
+        studio.left -= 1;
+        studio.reading = Some(i);
+        let (id, before) = (studio.rooms[i].id, studio.rooms[i].before.map_or(String::new(), |b| format!("&before={b}")));
+        self.api(&format!("{ROOM_TAG}{id}"), reqwest::Method::GET, format!("/channels/{id}/messages?limit=100{before}"), None);
+    }
+
     pub(super) fn studio_ui(&mut self, ui: &mut Ui, t: &Theme) {
         let mut jobs = Vec::new();
         if self.glass.studio.pins.open {
             return self.pins_ui(ui, t);
         }
+        self.studio_rooms();
+        let mut discover = false;
         let studio = &mut self.glass.studio;
         if !studio.started {
             jobs.extend(studio.begin("Recommended for you", Asked::Recommended));
@@ -1237,6 +1326,9 @@ impl RustCord {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let small = small_button;
+            if (if studio.asked == Asked::Servers { Button::primary("From my servers").size(Size::Sm) } else { small("From my servers") }).show(ui, t).on_hover_text(tr("Profiles people sent in the picture channels of the servers you are in: a picture with its banner, or pictures that match.")).clicked() {
+                jobs.extend(studio.begin("Profiles from my servers", Asked::Servers));
+            }
             if small("Recommended for you").show(ui, t).clicked() {
                 jobs.extend(studio.begin("Recommended for you", Asked::Recommended));
             }
@@ -1262,6 +1354,13 @@ impl RustCord {
         });
         if studio.link.is_some() {
             note(ui, t, "Getting the pictures…");
+        }
+        if studio.asked == Asked::Servers {
+            let (again, look) = rooms_ui(ui, t, studio, &self.store);
+            discover = look;
+            if again {
+                jobs.extend(studio.begin("Profiles from my servers", Asked::Servers));
+            }
         }
         let mut wear = None;
         jobs.extend(mine_ui(ui, t, studio, &mut wear));
@@ -1297,7 +1396,7 @@ impl RustCord {
             ui.add(egui::ProgressBar::new(here as f32 / list.len().max(1) as f32).desired_width(ui.available_width().min(420.0)).fill(t.accent));
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         } else if list.is_empty() {
-            let text = if !studio.waiting.is_empty() && studio.view == View::Found { "Searching…" } else if studio.view == View::Found { "Nothing was found. Try another word, in English." } else { "Nothing here yet." };
+            let text = if (!studio.waiting.is_empty() || studio.reading.is_some()) && studio.view == View::Found { "Searching…" } else if studio.asked == Asked::Servers && studio.view == View::Found { "No profiles were sent in these channels lately." } else if studio.view == View::Found { "Nothing was found. Try another word, in English." } else { "Nothing here yet." };
             note(ui, t, text);
         }
         ui.horizontal_wrapped(|ui| {
@@ -1305,16 +1404,18 @@ impl RustCord {
             for set in list.iter().filter(|_| !ranking) {
                 if card(ui, t, studio, set, &mut wanted) {
                     let set = studio.opened(set);
-                    shelf::edit(|s| s.looked(&set));
+                    if !set.fades() {
+                        shelf::edit(|s| s.looked(&set));
+                    }
                     studio.open = Some(set);
                 }
             }
         });
         if studio.view == View::Found && !ranking && !list.is_empty() && studio.asked != Asked::Once {
             ui.add_space(8.0);
-            if !studio.waiting.is_empty() {
+            if !studio.waiting.is_empty() || studio.reading.is_some() {
                 note(ui, t, "Searching…");
-            } else if studio.page < MOST_PAGES && Button::primary("More pictures").show(ui, t).clicked() {
+            } else if studio.page < MOST_PAGES && (studio.asked != Asked::Servers || studio.rooms.iter().any(|r| !r.done)) && Button::primary("More pictures").show(ui, t).clicked() {
                 jobs.extend(studio.more());
             }
         }
@@ -1353,6 +1454,10 @@ impl RustCord {
         ui.add_space(8.0);
         note(ui, t, "Pictures come from AniList, Wallhaven, Openverse and Pinterest, and stay theirs: each has its source on it. Use what you are allowed to.");
 
+        if discover {
+            self.glass.open = false;
+            self.open_discover_for("pfp");
+        }
         if let Some(c) = wear {
             self.studio_wear(c);
         }
@@ -1364,6 +1469,66 @@ impl RustCord {
         }
         self.studio_send(jobs);
     }
+}
+
+/// Profiles sent in a channel. What one person sends in a row belongs
+/// together: a square picture and a wide one are an avatar with its banner,
+/// several square ones match each other.
+fn sent_sets(messages: &[Value], credit: &str) -> Vec<Set> {
+    let mut posts: Vec<(&str, Vec<super::bio::Found>)> = Vec::new();
+    // (Newest first, as Discord gives them: turned round.)
+    for m in messages.iter().rev() {
+        let by = m["author"]["id"].as_str().unwrap_or_default();
+        let pictures = super::bio::pictures_of(m).into_iter().filter(|p| !p.full.contains(".mp4"));
+        match posts.last_mut().filter(|p| p.0 == by && !by.is_empty()) {
+            Some(p) => p.1.extend(pictures),
+            None => posts.push((by, pictures.collect())),
+        }
+    }
+    let mut sets = Vec::new();
+    for (_, pictures) in posts.into_iter().rev() {
+        let pic = |f: &super::bio::Found| Pic { thumb: f.thumb.clone(), full: f.full.clone(), page: String::new(), credit: credit.to_owned() };
+        let (wide, rest): (Vec<_>, Vec<_>) = pictures.iter().partition(|f| f.size[0] as f32 >= f.size[1] as f32 * 1.7);
+        let square: Vec<_> = rest.into_iter().filter(|f| (0.75..1.34).contains(&(f.size[0] as f32 / f.size[1] as f32))).collect();
+        let name = if !square.is_empty() && !wide.is_empty() { "Picture and banner" } else if square.len() > 1 { "Matching pictures" } else if square.is_empty() { "Banner" } else { "Picture" };
+        for i in 0..square.len().max(wide.len()) {
+            // (Two of a pair may have one banner, and the other way round.)
+            let of = |all: &[&super::bio::Found]| (!all.is_empty()).then(|| pic(all[i % all.len()]));
+            sets.push(Set { name: name.to_owned(), avatar: of(&square), banner: of(&wide), ..Set::default() });
+        }
+    }
+    // Whole profiles, then those that match, then single pictures.
+    sets.sort_by_key(|s| ["Picture and banner", "Matching pictures", "Picture", "Banner"].iter().position(|n| *n == s.name));
+    sets
+}
+
+/// The servers whose picture channels are read: (another was chosen, or it is to
+/// look for more servers).
+fn rooms_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, store: &crate::store::Store) -> (bool, bool) {
+    let (mut again, mut look) = (false, false);
+    ui.add_space(6.0);
+    let mut guilds: Vec<Sku> = studio.rooms.iter().map(|r| r.guild).collect();
+    guilds.dedup();
+    guilds.sort_by_key(|g| store.guild_order.iter().position(|o| o == g));
+    guilds.dedup();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for guild in std::iter::once(None).chain(guilds.into_iter().map(Some)) {
+            let name = guild.map_or(tr("All my servers"), |g| store.guilds.get(&g).map_or("", |g| g.guild.name.as_str()));
+            let b = if studio.only == guild { Button::primary(name) } else { Button::secondary(name) };
+            if b.size(Size::Sm).show(ui, t).clicked() {
+                (studio.only, again) = (guild, true);
+            }
+        }
+        look = small_button("Find picture servers").show(ui, t).clicked();
+    });
+    if let Some(i) = studio.reading {
+        note(ui, t, &trf("Reading {channel}…", &[("channel", &format!("# {}", studio.rooms[i].name))]));
+        ui.ctx().request_repaint_after(Duration::from_millis(150));
+    } else if studio.rooms.is_empty() {
+        note(ui, t, "None of your servers has a channel named for profile pictures (pfp, avatars, banners, matching…). Join one that has, and it comes here by itself.");
+    }
+    (again, look)
 }
 
 /// Your picture, what it is like, and what can be done with it.
@@ -1548,6 +1713,12 @@ fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set, wanted: &mut Vec<Str
             p.circle_stroke(at, 6.5, Stroke::new(1.0_f32, Color32::from_white_alpha(90)));
         }
     }
+    let clicked = r.clicked();
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &set.name));
+    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+    if set.fades() {
+        return clicked;
+    }
     let star = Rect::from_center_size(rect.right_bottom() - vec2(20.0, 16.0), vec2(26.0, 26.0));
     let kept = shelf::get(|s| s.keeps(set));
     let s = ui.interact(star, r.id.with("star"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -1556,8 +1727,7 @@ fn card(ui: &mut Ui, t: &Theme, studio: &Studio, set: &Set, wanted: &mut Vec<Str
     if s.clicked() {
         shelf::edit(|s| s.keep(set));
     }
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &set.name));
-    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    clicked
 }
 
 /// The set that was clicked: a whole profile card with it, and what to do.
@@ -1626,7 +1796,7 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
                     }
                     // (A picture from this computer has no address to keep.)
                     let kept = shelf::get(|s| s.keeps(set));
-                    if set.avatar.is_some() && small(if kept { "★ Saved" } else { "☆ Save set" }).show(ui, t).clicked() {
+                    if set.avatar.is_some() && !set.fades() && small(if kept { "★ Saved" } else { "☆ Save set" }).show(ui, t).clicked() {
                         shelf::edit(|s| s.keep(set));
                     }
                     if small("Find similar").enabled(ready).show(ui, t).clicked() {
@@ -1699,6 +1869,26 @@ mod tests {
             "media": { "nodes": [
                 { "title": { "romaji": "Jujutsu", "english": null }, "bannerImage": null, "isAdult": adult, "siteUrl": "https://anilist.co/anime/1" },
                 { "title": { "english": "JJK 0" }, "bannerImage": "https://s4.anilist.co/b.jpg", "isAdult": adult, "siteUrl": "https://anilist.co/anime/2" } ] } })
+    }
+
+    #[test]
+    fn what_a_person_sends_in_a_row_is_a_profile() {
+        let sent = |name: &str, w: u32, h: u32| json!({ "url": format!("https://cdn.discordapp.com/attachments/1/2/{name}?ex=1"), "proxy_url": format!("https://media.discordapp.net/attachments/1/2/{name}?ex=1"), "width": w, "height": h });
+        let says = |by: &str, all: Vec<Value>| json!({ "id": "1", "author": { "id": by }, "attachments": all });
+        // (Newest first.)
+        let page = [
+            says("9", vec![sent("alone.png", 500, 500)]),
+            says("8", vec![sent("one.png", 500, 500), sent("two.png", 512, 500)]),
+            says("7", vec![sent("banner.png", 1500, 500)]),
+            says("7", vec![sent("face.png", 800, 800)]),
+            says("6", vec![sent("tall.png", 500, 1500)]),
+        ];
+        let sets = sent_sets(&page, "# pfp");
+        let of = |p: &Option<Pic>| p.as_ref().map(|p| p.full.split(['/', '?']).nth(6).unwrap().to_owned());
+        let all: Vec<_> = sets.iter().map(|s| (s.name.as_str(), of(&s.avatar), of(&s.banner))).collect();
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(all, [("Picture and banner", some("face.png"), some("banner.png")), ("Matching pictures", some("one.png"), None), ("Matching pictures", some("two.png"), None), ("Picture", some("alone.png"), None)]);
+        assert!(sets.iter().all(Set::fades));
     }
 
     #[test]

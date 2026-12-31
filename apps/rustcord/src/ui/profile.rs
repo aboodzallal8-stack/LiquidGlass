@@ -690,6 +690,24 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
 }
 
 /// Discord's --shadow-border + --shadow-high under a 300 px card.
+/// Where your panel was drawn last.
+pub(super) fn panel_id() -> egui::Id {
+    egui::Id::new("user_panel_rect")
+}
+
+/// The grip on the edge that is pulled up or down: true once it was pulled
+/// far enough, or pressed.
+pub(super) fn pull_handle(ui: &Ui, top: egui::Pos2) -> bool {
+    let r = Rect::from_center_size(top + vec2(0.0, 5.0), vec2(76.0, 12.0));
+    let resp = ui.interact(r, ui.id().with("pull"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Pull your profile up or down"));
+    let over = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered() || resp.dragged(), 0.15);
+    let pill = Rect::from_center_size(r.center(), vec2(34.0 + 16.0 * over, 3.5));
+    ui.painter().add(super::glass::blend(pill, Rounding::same(1.75), [crate::style::rgba(255, 255, 255, (90.0 + 130.0 * over) as u8); 2], vec2(1.0, 0.0)));
+    let pulled = ui.input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()).map_or(0.0, |(a, b)| (a.y - b.y).abs()));
+    resp.clicked() || (resp.dragged() && pulled > 12.0)
+}
+
 fn with_popout_shadow(card: egui::Shape, rect: Rect) -> egui::Shape {
     let high = Shadow { offset: vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) };
     egui::Shape::Vec(vec![egui::Shape::Rect(high.as_shape(rect, Rounding::same(8.0))), card])
@@ -3418,6 +3436,10 @@ impl RustCord {
             }
             self.rencord.set_setting(i, rpc::TYPE, Text("streaming".into()));
             self.rencord.set_enabled(i, true);
+            // (One at a time.)
+            if std::mem::take(&mut self.prefs.vr) {
+                self.save_prefs();
+            }
         }
         self.custom_rpc_refresh();
     }
@@ -3428,7 +3450,7 @@ impl RustCord {
         let (all, _) = ui.allocate_exact_size(vec2(w, 62.0), Sense::hover());
         ui.painter().rect_filled(all, 12.0, overlay(0.12));
         let line = Rect::from_min_size(all.min + vec2(6.0, 5.0), vec2(w - 12.0, 34.0));
-        let one = line.width() / 6.0;
+        let one = line.width() / 7.0;
         let streaming = self.shown_streaming();
         let now = STATUSES.iter().position(|s| *s == status).unwrap_or(0);
         let color = super::status_color(if status == "invisible" { "offline" } else { status });
@@ -3439,11 +3461,11 @@ impl RustCord {
         let quiet = self.prefs.quiet.now();
         let mut says = status_label(status);
         const PURPLE: Color32 = Color32::from_rgb(0x59, 0x36, 0x95);
-        for i in 0..6_u8 {
+        for i in 0..7_u8 {
             let r = Rect::from_min_size(line.min + vec2(one * f32::from(i), 0.0), vec2(one, line.height()));
             let resp = ui.interact(r, ui.id().with(("status_set", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let over = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), 0.12);
-            let label = STATUSES.get(usize::from(i)).map_or(if i == 4 { "Streaming" } else { "Quiet Mode" }, |s| status_label(s));
+            let label = STATUSES.get(usize::from(i)).map_or(["Streaming", "In VR", "Quiet Mode"][usize::from(i).saturating_sub(4)], |s| status_label(s));
             super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr(label));
             if resp.hovered() {
                 says = label;
@@ -3468,6 +3490,13 @@ impl RustCord {
                     let c = r.center();
                     p.add(egui::Shape::convex_polygon(vec![c + vec2(-2.2, -3.4), c + vec2(3.6, 0.0), c + vec2(-2.2, 3.4)], Color32::from_rgb(28, 28, 34), Stroke::NONE));
                 }
+                None if i == 5 => {
+                    let cyan = Color32::from_rgb(0x2f, 0xd6, 0xe8);
+                    if self.prefs.vr {
+                        ui.painter().rect(r.shrink2(vec2(2.0, 0.0)), 10.0, cyan.gamma_multiply(0.25), Stroke::new(1.0_f32, cyan));
+                    }
+                    super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(19.0 + 2.0 * over)), icon::VR_HEADSET, if self.prefs.vr || resp.hovered() { cyan } else { t.interactive_normal });
+                }
                 None => super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(16.0 + 2.0 * over)), icon::BELL_SLASH, if quiet { t.accent } else { t.interactive_normal }),
             }
             seen.push(RowSeen { row: AccountRow::Set(i), at: r.right_top(), hovered: resp.hovered(), clicked: resp.clicked() });
@@ -3490,6 +3519,57 @@ impl RustCord {
         ui.painter().set(slot, self.popout_shapes(ui.ctx(), card.response.rect, me.id, None));
     }
 
+    /// How much taller your panel is while your profile is pulled up in it.
+    pub(super) fn panel_pull(&self, ctx: &egui::Context) -> f32 {
+        let id = egui::Id::new("account_menu");
+        if !super::glass::active() {
+            return 0.0;
+        }
+        match motion::at(ctx, egui::LayerId::new(Order::Foreground, id)) {
+            Some((e, rect)) => e.max(0.0) * rect.height(),
+            None if self.account_menu.is_some() && !motion::enabled() => ctx.memory(|m| m.area_rect(id)).map_or(0.0, |r| r.height()),
+            None => 0.0,
+        }
+    }
+
+    /// Your profile's own background on the whole of the pulled panel, and the
+    /// light on the edge that is pulled.
+    pub(super) fn paint_pulled(&self, ui: &Ui, sheet: Rect, panel: Rect) {
+        let pull = panel.top() - sheet.top();
+        let Some(me) = self.store.me.as_ref().filter(|_| pull > 0.5) else { return };
+        let ctx = ui.ctx();
+        let there = (pull / 140.0).min(1.0);
+        let mut p = ui.painter().clone();
+        p.set_opacity(there);
+        if let Some(card) = self.glass_card(ctx, sheet, me.id, None, None) {
+            p.add(with_popout_shadow(card, sheet));
+            // (Darker where the buttons are, to be read on any picture.)
+            let foot = Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 };
+            p.add(super::glass::blend(panel, foot, [Color32::from_black_alpha(40), Color32::from_black_alpha(140)], vec2(0.0, 1.0)));
+        }
+        p.hline(panel.x_range().shrink(12.0), panel.top(), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 28)));
+        let color = self.own_bio(me.id).map_or(self.theme.accent, |b| rgb(u32::from_be_bytes([0, b.accent[0], b.accent[1], b.accent[2]])));
+        let bright = color.lerp_to_gamma(Color32::WHITE, 0.5);
+        // It runs from side to side while it is pulled, and then breathes.
+        let full = ctx.memory(|m| m.area_rect(egui::Id::new("account_menu"))).map_or(pull, |r| r.height()).max(1.0);
+        let way = (pull / full).clamp(0.0, 1.0);
+        let time = ui.input(|i| i.time) as f32;
+        let breath = if super::may_animate() { 0.5 + 0.5 * (time * 1.6).sin() } else { 1.0 };
+        let x = sheet.left() + sheet.width() * (0.15 + 0.35 * way);
+        let half = sheet.width() * (0.18 + 0.27 * way);
+        for (tall, alpha) in [(1.8, 1.0), (7.0, 0.34), (24.0, 0.16)] {
+            let strength = alpha * (1.0 - 0.45 * way * (1.0 - breath));
+            let line = Rect::from_min_max(pos2(x - half, sheet.top()), pos2(x + half, sheet.top() + tall)).intersect(sheet.shrink2(vec2(6.0, 0.0)));
+            let (left, right) = line.split_left_right_at_x(x);
+            let none = Rounding::ZERO;
+            p.add(super::glass::blend(left, none, [Color32::TRANSPARENT, bright.gamma_multiply(strength)], vec2(1.0, 0.0)));
+            p.add(super::glass::blend(right, none, [bright.gamma_multiply(strength), Color32::TRANSPARENT], vec2(1.0, 0.0)));
+        }
+        if super::may_animate() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    }
+
     pub fn account_menu_ui(&mut self, ctx: &egui::Context) {
         if self.account_menu.is_none() {
             return;
@@ -3503,7 +3583,14 @@ impl RustCord {
         let current = if self.store.my_status.is_empty() { "online".to_string() } else { self.store.my_status.clone() };
         let bold14 = bold_font(14.0);
         let mut orbs_open = menu.orbs_open;
-        let shape = self.card_shape(me.id);
+        // (LiquidGlass's is no card of its own: the panel is pulled up with it in it.)
+        let panel = ctx.data(|d| d.get_temp::<Rect>(panel_id())).filter(|_| super::glass::active());
+        let anchor = panel.map_or(anchor - vec2(0.0, 8.0), |p| p.left_top());
+        let mut shape = self.card_shape(me.id);
+        if let Some(p) = panel {
+            shape.width = p.width();
+        }
+        let mut handle = false;
         // Your Orbs balance (Discord's GET /users/@me/virtual-currency/balance).
         let orbs: Option<u64> = self.api_results.get("orbs-balance").and_then(|r| r.as_ref().ok()).and_then(|v| v["balance"].as_u64());
 
@@ -3512,7 +3599,7 @@ impl RustCord {
         let mut set_status: Option<String> = None;
         let quiet = self.prefs.quiet.now();
         let mut toggle_quiet = false;
-        let (mut strip_status, mut toggle_streaming) = (None, false);
+        let (mut strip_status, mut toggle_streaming, mut toggle_vr) = (None, false, false);
         let mut copy_id = false;
         let mut switch_pick = None;
         let accounts = super::switch_accounts::listed_accounts(self);
@@ -3522,12 +3609,12 @@ impl RustCord {
         let area = egui::Area::new(egui::Id::new("account_menu"))
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
-            .fixed_pos(anchor - vec2(0.0, 8.0))
+            .fixed_pos(anchor)
             .constrain(true)
             .sized_off_screen(ctx)
             .show(ctx, |ui| {
                 // (Discord's opens above its anchor: it comes down into place.)
-                // (LiquidGlass's rises out of your picture.)
+                // (LiquidGlass's comes up with the panel's edge.)
                 motion::tag(ui, if super::glass::active() { Motion::Rise } else { Motion::Slide(vec2(0.0, -10.0)) }, 0);
                 let behind = ui.painter().add(egui::Shape::Noop);
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
@@ -3535,7 +3622,7 @@ impl RustCord {
                 // Like Discord's: its foot stays just above your panel, it is
                 // no taller than the room above (12 px to spare), and what
                 // doesn't fit scrolls (a short window used to push it down).
-                let room = (anchor.y - 8.0 - ctx.screen_rect().top() - 12.0).max(160.0);
+                let room = (anchor.y - ctx.screen_rect().top() - 12.0).max(160.0);
                 let frame = Frame::none().rounding(8.0).show(ui, |ui| {
                     crate::ui::scroll::vertical().id_salt("account_menu_scroll").max_height(room).min_scrolled_height(room).auto_shrink([true, true]).show(ui, |ui| {
                         out = self.profile_card(ui, shape.width, &me, None, bg, None, CardKind::Account, inset, &mut actions, None);
@@ -3562,6 +3649,7 @@ impl RustCord {
                                 AccountRow::Set(i) if r.clicked => match STATUSES.get(usize::from(i)) {
                                     Some(s) => strip_status = Some(*s),
                                     None if i == 4 => toggle_streaming = true,
+                                    None if i == 5 => toggle_vr = true,
                                     None => toggle_quiet = true,
                                 },
                                 AccountRow::Presence | AccountRow::Orbs | AccountRow::Switch | AccountRow::Set(_) => {}
@@ -3570,8 +3658,11 @@ impl RustCord {
                     });
                 });
                 let rect = frame.response.rect;
-                ui.painter().set(bg_slot, with_popout_shadow(self.popout_shapes(ui.ctx(), rect, me.id, None), rect));
+                if panel.is_none() {
+                    ui.painter().set(bg_slot, with_popout_shadow(self.popout_shapes(ui.ctx(), rect, me.id, None), rect));
+                }
                 self.paint_worn(ui, behind, rect, inset, worn, opened, CardKind::Account);
+                handle = panel.is_some() && pull_handle(ui, rect.center_top());
             });
 
         // Flyouts to the right of their row, like Discord's.
@@ -3709,6 +3800,11 @@ impl RustCord {
         if toggle_streaming {
             self.toggle_streaming();
         }
+        if toggle_vr {
+            self.prefs.vr = !self.prefs.vr;
+            self.save_prefs();
+            self.custom_rpc_refresh();
+        }
         // Clicks inside the menu or its flyout don't close it.
         let clicked_outside = ctx.input(|i| {
             i.pointer.any_click()
@@ -3766,7 +3862,7 @@ impl RustCord {
             // Straight to Profiles, as Discord's Edit Profile does.
             self.settings_tab = crate::app::SettingsTab::Profiles;
             self.settings_open = true;
-        } else if (clicked_outside && ctx.cumulative_pass_nr() > opened + 1) || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        } else if handle || (clicked_outside && ctx.cumulative_pass_nr() > opened + 1) || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.account_menu = None;
         }
     }
