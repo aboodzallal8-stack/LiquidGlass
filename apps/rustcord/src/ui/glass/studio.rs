@@ -144,7 +144,7 @@ pub struct Studio {
     pictures: HashMap<String, Shown>,
     /// What they are of, if the model for that is here (`sees`); and how much
     /// of it is, while it is on its way.
-    senses: HashMap<String, Option<Gist>>,
+    pub(super) senses: HashMap<String, Option<Gist>>,
     sees: bool,
     model: Option<f32>,
     /// The pictures of a folder of this computer.
@@ -508,6 +508,14 @@ fn banner_of(bytes: &[u8]) -> Result<Vec<u8>, String> {
 // ---- searching ---------------------------------------------------------------
 
 impl Studio {
+    /// How much of the model that sees pictures is here, while it comes.
+    pub(super) fn model_on_way(&self) -> Option<f32> {
+        self.model
+    }
+    pub(super) fn model_comes(&mut self) {
+        self.model = Some(0.0);
+    }
+
     fn start(&mut self, title: String) {
         self.turn += 1;
         self.title = title;

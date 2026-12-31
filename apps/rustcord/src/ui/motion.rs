@@ -170,8 +170,8 @@ pub enum Motion {
     Slide(Vec2),
     /// Discord's modal: fades in growing from 90 %, on springs.
     Modal,
-    /// LiquidGlass's account card: grows up out of its bottom left, where your
-    /// picture is, a little too far and back; and into it again.
+    /// LiquidGlass's account card: comes up from behind what it stands on, and
+    /// goes down behind it again.
     Rise,
     /// Always on screen (a floating panel, a drag ghost): left alone.
     Still,
@@ -195,20 +195,20 @@ struct Spec {
     slide: Vec2,
     fade_in: bool,
     shrink_out: bool,
-    /// What stays where it is while it grows, across and down it.
-    pivot: Vec2,
+    /// Slides back out the way it came, and is seen only above its foot.
+    behind: bool,
 }
 
 impl Spec {
     /// `dimmed`: a backdrop (a layer covering the window) is up this frame.
     fn of(motion: Motion, order: Order, rect: Rect, screen: Rect, dimmed: bool) -> Self {
-        let plain = Self { run: Run::Timed { secs_in: 0.14, secs_out: 0.1, quad: false }, scale: 0.96, slide: Vec2::ZERO, fade_in: true, shrink_out: false, pivot: Vec2::splat(0.5) };
+        let plain = Self { run: Run::Timed { secs_in: 0.14, secs_out: 0.1, quad: false }, scale: 0.96, slide: Vec2::ZERO, fade_in: true, shrink_out: false, behind: false };
         let springs = Run::Springs { open: Spring::MODAL_OPEN, close: Spring::MODAL_CLOSE };
         let modal = Self { run: springs, scale: 0.9, shrink_out: true, ..plain };
         match motion {
             Motion::Slide(slide) => Self { run: Run::Timed { secs_in: 0.2, secs_out: 0.1, quad: false }, scale: 1.0, slide, fade_in: false, ..plain },
             Motion::Modal => modal,
-            Motion::Rise => Self { run: Run::Springs { open: Spring::JUMP, close: Spring::MODAL_CLOSE }, scale: 0.3, slide: egui::vec2(0.0, 40.0), pivot: egui::vec2(0.1, 1.0), ..modal },
+            Motion::Rise => Self { run: Run::Springs { open: Spring::new(170.0, 22.0), close: Spring::new(320.0, 34.0) }, scale: 1.0, slide: egui::vec2(0.0, rect.height() + 12.0), behind: true, ..plain },
             // A backdrop (or a page as big as the window): no growing, and it
             // fades along with the modal on it.
             _ if covers(rect, screen) => Self { run: springs, scale: 1.0, ..plain },
@@ -245,10 +245,9 @@ impl Spec {
     /// spring overshoots): its transform and opacity.
     fn at(&self, e: f32, rect: Rect, arriving: bool) -> (TSTransform, f32) {
         let scale = if arriving || self.shrink_out { self.scale + (1.0 - self.scale) * e } else { 1.0 };
-        let slide = if arriving { self.slide * (1.0 - e) } else { Vec2::ZERO };
-        let alpha = if arriving && !self.fade_in { 1.0 } else { e.clamp(0.0, 1.0) };
-        let pivot = rect.min.to_vec2() + rect.size() * self.pivot;
-        (TSTransform::new(pivot * (1.0 - scale) + slide, scale), alpha)
+        let slide = if arriving || self.behind { self.slide * (1.0 - e) } else { Vec2::ZERO };
+        let alpha = if self.behind || (arriving && !self.fade_in) { 1.0 } else { e.clamp(0.0, 1.0) };
+        (TSTransform::new(rect.center().to_vec2() * (1.0 - scale) + slide, scale), alpha)
     }
 }
 
@@ -456,6 +455,11 @@ pub fn end_frame(ctx: &egui::Context) {
                         list.mutate_shape(ShapeIdx(i), |c| fade(&mut c.shape, alpha));
                     }
                     list.transform(transform);
+                    if spec.behind {
+                        for i in 0..count {
+                            list.mutate_shape(ShapeIdx(i), |c| c.clip_rect.max.y = c.clip_rect.max.y.min(rect.bottom() + 3.0));
+                        }
+                    }
                     moving = true;
                 }
             }
@@ -486,7 +490,11 @@ pub fn end_frame(ctx: &egui::Context) {
                     let mut shape = c.shape.clone();
                     fade(&mut shape, alpha);
                     shape.transform(transform);
-                    list.add(transform.mul_rect(c.clip_rect), shape);
+                    let mut clip = transform.mul_rect(c.clip_rect);
+                    if gh.spec.behind {
+                        clip.max.y = clip.max.y.min(gh.rect.bottom() + 3.0);
+                    }
+                    list.add(clip, shape);
                 }
                 moving = true;
                 true
@@ -541,15 +549,14 @@ mod tests {
     }
 
     #[test]
-    fn the_account_card_rises_out_of_its_corner() {
+    fn the_account_card_comes_up_from_behind_what_it_stands_on() {
         let rect = Rect::from_min_size(egui::pos2(8.0, 100.0), egui::vec2(300.0, 500.0));
         let spec = Spec::of(Motion::Rise, Order::Foreground, rect, Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0)), false);
-        let foot = egui::pos2(38.0, 600.0);
-        let (from, alpha) = spec.at(0.0, rect, true);
-        assert_eq!((from.scaling, alpha), (0.3, 0.0));
-        assert!((from * foot - (foot + egui::vec2(0.0, 40.0))).length() < 0.001, "from under its place");
-        assert_eq!(spec.at(1.0, rect, true).0, TSTransform::IDENTITY);
-        assert!((spec.at(0.0, rect, false).0 * foot - foot).length() < 0.001, "and back into the picture");
+        for arriving in [true, false] {
+            let (from, alpha) = spec.at(0.0, rect, arriving);
+            assert!((from * rect.min).y > rect.bottom() && alpha == 1.0, "all of it is below its foot, where nothing of it shows");
+            assert_eq!(spec.at(1.0, rect, arriving).0, TSTransform::IDENTITY);
+        }
     }
 
     #[test]

@@ -240,6 +240,8 @@ pub struct Discover {
     search: Option<Search>,
     searches: u64,
     load_id: String,
+    /// Its input is to be searched for as it opens.
+    go: bool,
 }
 
 /// What was clicked in Discover's bar.
@@ -266,7 +268,15 @@ impl RustCord {
         self.add_server = None;
         // (Answers to an earlier visit's searches aren't wanted any more.)
         self.api_results.retain(|k, _| !k.starts_with(SEARCH_TAG));
-        self.discover = Some(Discover { tab: 0, checked: None, input: String::new(), search: None, searches: 0, load_id: load_id() });
+        self.discover = Some(Discover { tab: 0, checked: None, input: String::new(), search: None, searches: 0, load_id: load_id(), go: false });
+    }
+
+    /// Discover with the servers `query` finds.
+    pub fn open_discover_for(&mut self, query: &str) {
+        self.open_discover();
+        if let Some(d) = &mut self.discover {
+            (d.input, d.go) = (query.to_owned(), true);
+        }
     }
 
     /// The left column on Discover: Discord's Servers, the page that's open.
@@ -307,7 +317,7 @@ impl RustCord {
             d.input.clear();
         }
         // Discord web searches on Enter, once per query.
-        if act.submit && !d.input.trim().is_empty() && d.search.as_ref().map_or(true, |s| s.query != d.input) {
+        if (act.submit || std::mem::take(&mut d.go)) && !d.input.trim().is_empty() && d.search.as_ref().map_or(true, |s| s.query != d.input) {
             d.searches += 1;
             self.api_results.retain(|k, _| !k.starts_with(SEARCH_TAG));
             let s = Search { query: d.input.clone(), tag: format!("{SEARCH_TAG}{}", d.searches), servers: Vec::new(), total: 0, done: false, error: None };

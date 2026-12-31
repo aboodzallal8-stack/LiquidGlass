@@ -3681,7 +3681,9 @@ impl RustCord {
             line.text(pos2(left, sub_y + username_dy), Align2::LEFT_CENTER, super::elide_text_emoji(ui, &username, &small, area.right() - left), small, t.interactive_normal);
         }
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            open_menu = Some(area.left_top());
+            // (LiquidGlass's stands on the whole panel, "Voice Connected" too.)
+            let screen = ui.ctx().screen_rect();
+            open_menu = Some(if glass { pos2(screen.left() + 8.0, screen.bottom() - 4.0 - self.user_panel_height()) } else { area.left_top() });
         }
 
         // Mic and headphones, each a split button like Discord's: the icon

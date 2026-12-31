@@ -350,6 +350,15 @@ pub fn words(sense: &[f32]) -> Vec<&'static str> {
     out
 }
 
+/// Where a picture is, in at most two words to search for ("field", "sky"):
+/// what a banner beside it should show too.
+pub fn scenery(sense: &[f32]) -> Vec<&'static str> {
+    let mut all: Vec<(f32, &str)> = known().all.iter().filter(|w| w.1 == 2).map(|w| (alike(&w.2, sense), w.0)).collect();
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.truncate(2);
+    all.into_iter().map(|a| a.1).collect()
+}
+
 /// What was typed as a place among the pictures, if any of it is known. What
 /// follows a "-" isn't wanted.
 pub fn meant(typed: &str) -> Option<Gist> {

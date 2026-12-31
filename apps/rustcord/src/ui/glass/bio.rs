@@ -3,8 +3,9 @@
 //! nobody else sees it.
 
 use super::badges;
+use super::eyes::Gist;
 use super::control::{amounts, choice, percent, pixels, subheading, switch};
-use super::model::{self, Bio, BioEffect, BioLayout, Card, CardPart, ClockFace, ClockLook, Game, LinkCard, Rgb, Section, Social, Work};
+use super::model::{self, Bio, Bit, BitKind, BioEffect, BioLayout, Card, CardPart, ClockFace, ClockLook, Game, LinkCard, Rgb, Section, Social, Work};
 use super::net::{ending, Body, Job, Song};
 use super::picker::colour;
 use super::{rgb, studio};
@@ -25,6 +26,8 @@ use std::sync::mpsc::Receiver;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+/// Tags of a channel's messages, asked for its pictures.
+const PICS_TAG: &str = "bio-pics:";
 /// Marks the picture services' answers that are for here.
 pub(super) const TAG: &str = "bio|";
 /// A file larger than this isn't taken.
@@ -144,6 +147,7 @@ enum Page {
     Pictures,
     Card,
     Discord,
+    Bits,
     Frame,
     Badges,
     Socials,
@@ -153,11 +157,12 @@ enum Page {
     Order,
 }
 
-const PAGES: [(Page, &str); 11] = [
+const PAGES: [(Page, &str); 12] = [
     (Page::Me, "Who you are"),
     (Page::Pictures, "Pictures"),
     (Page::Card, "Look of the card"),
     (Page::Discord, "My Discord card"),
+    (Page::Bits, "Clock and boxes"),
     (Page::Frame, "Avatar decoration"),
     (Page::Badges, "Badges"),
     (Page::Socials, "Socials"),
@@ -184,6 +189,9 @@ struct Gallery {
     people: bool,
     /// Of this server only.
     guild: Option<Sku>,
+    /// Pictures sent in this channel instead, and the last message looked at.
+    channel: Option<Sku>,
+    before: Option<Sku>,
     /// Those that go with the rest of the profile first.
     matching: bool,
     /// How often more was asked for, and the GIF searches on their way.
@@ -216,6 +224,10 @@ pub struct Desk {
     /// What people wear, as it was a moment ago, and the servers they are from.
     people_at: Option<Instant>,
     guilds: Vec<(Sku, String)>,
+    /// Channels people send such pictures in.
+    channels: Vec<(Sku, String)>,
+    /// Pictures that were given to the model that sees what is in them.
+    looked: std::collections::HashSet<String>,
     /// The colours of pictures looked at, and of your own on Discord.
     colours: HashMap<String, [Rgb; 4]>,
     mine: Option<[Rgb; 4]>,
@@ -562,6 +574,7 @@ struct Tile {
     /// Your Discord: its status as a dot. Or the clock.
     status: Option<String>,
     clock: Option<ClockLook>,
+    bit: Option<Bit>,
 }
 
 /// All the profile shows, gathered before it is drawn.
@@ -579,8 +592,125 @@ struct Shown<'a> {
     frost: bool,
 }
 
+/// A small box as it is now: what it says is looked up where it isn't typed.
+fn bit_tile(bit: &Bit, store: &crate::store::Store) -> Tile {
+    let typed = |or: &str| if bit.title.trim().is_empty() { tr(or).to_owned() } else { bit.title.trim().to_owned() };
+    let (title, sub) = match bit.kind {
+        BitKind::Rank => (if bit.text.trim().is_empty() { tr("No rank yet").to_owned() } else { bit.text.trim().to_owned() }, bit.title.trim().to_owned()),
+        BitKind::Note => (typed("A note"), bit.text.trim().to_owned()),
+        BitKind::Countdown => (typed("A day to wait for"), days_until(&bit.text, chrono::Local::now().date_naive())),
+        BitKind::Playing => match store.me_id().and_then(|me| store.activities_of(me).iter().find(|a| a.kind != 4)) {
+            Some(a) => (a.name.clone(), a.details.clone().unwrap_or_default()),
+            None => (tr("Nothing right now").to_owned(), tr("Playing").to_owned()),
+        },
+        BitKind::Friends => {
+            let friends = store.relationships.values().filter(|r| r.kind == 1);
+            let (all, on) = friends.fold((0, 0), |(all, on), f| (all + 1, on + usize::from(store.status_of(f.id) != "offline")));
+            (trf("{n} online", &[("n", &on)]), trf("of {n} friends", &[("n", &all)]))
+        }
+        BitKind::Servers => (trf("{n} servers", &[("n", &store.guild_order.len())]), tr("On Discord").to_owned()),
+        BitKind::Since => {
+            // (An account's number says when it was made.)
+            let days = store.me_id().map_or(0, |me| (chrono::Utc::now().timestamp_millis() - (me.0 >> 22) as i64 - 1_420_070_400_000) / 86_400_000);
+            (trf("{n} days", &[("n", &days)]), tr("On Discord").to_owned())
+        }
+    };
+    Tile { image: bit.picture.clone(), title, sub, more: String::new(), url: String::new(), status: None, clock: None, bit: Some(bit.clone()) }
+}
+
+/// How far off `day` (2027-01-31) is.
+fn days_until(day: &str, today: chrono::NaiveDate) -> String {
+    let Ok(day) = chrono::NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d") else { return tr("Write the day like 2027-01-31").to_owned() };
+    match (day - today).num_days() {
+        0 => tr("Today!").to_owned(),
+        n if n > 0 => trf("in {n} days", &[("n", &n)]),
+        n => trf("{n} days ago", &[("n", &-n)]),
+    }
+}
+
+/// Games with ranks, and those ranks from the lowest up, each in a colour near its own.
+const RANKS: [(&str, &[(&str, Rgb)]); 7] = [
+    ("VALORANT", &[("Iron", [110, 110, 112]), ("Bronze", [165, 113, 62]), ("Silver", [190, 198, 204]), ("Gold", [226, 178, 60]), ("Platinum", [60, 166, 184]), ("Diamond", [188, 122, 230]), ("Ascendant", [52, 178, 112]), ("Immortal", [196, 52, 86]), ("Radiant", [255, 226, 140])]),
+    ("League of Legends", &[("Iron", [98, 90, 88]), ("Bronze", [150, 98, 70]), ("Silver", [150, 166, 176]), ("Gold", [214, 166, 72]), ("Platinum", [64, 160, 160]), ("Emerald", [40, 170, 96]), ("Diamond", [104, 130, 226]), ("Master", [170, 82, 206]), ("Grandmaster", [214, 66, 66]), ("Challenger", [120, 206, 240])]),
+    ("Overwatch 2", &[("Bronze", [160, 104, 66]), ("Silver", [178, 184, 190]), ("Gold", [230, 180, 66]), ("Platinum", [120, 190, 200]), ("Diamond", [110, 150, 230]), ("Master", [236, 160, 70]), ("Grandmaster", [240, 214, 130]), ("Champion", [196, 110, 240])]),
+    ("Rocket League", &[("Bronze", [170, 106, 60]), ("Silver", [172, 178, 184]), ("Gold", [228, 182, 62]), ("Platinum", [92, 190, 220]), ("Diamond", [60, 116, 230]), ("Champion", [160, 90, 226]), ("Grand Champion", [220, 60, 70]), ("Supersonic Legend", [240, 160, 246])]),
+    ("Fortnite", &[("Bronze", [166, 106, 66]), ("Silver", [176, 184, 190]), ("Gold", [230, 186, 70]), ("Platinum", [130, 200, 220]), ("Diamond", [70, 130, 236]), ("Elite", [90, 96, 106]), ("Champion", [230, 110, 60]), ("Unreal", [176, 80, 240])]),
+    ("Apex Legends", &[("Rookie", [130, 130, 134]), ("Bronze", [164, 106, 64]), ("Silver", [176, 182, 188]), ("Gold", [226, 180, 70]), ("Platinum", [90, 190, 200]), ("Diamond", [80, 130, 230]), ("Master", [160, 80, 220]), ("Predator", [216, 50, 50])]),
+    ("CS2", &[("0 - 4,999", [176, 186, 200]), ("5,000 - 9,999", [120, 176, 236]), ("10,000 - 14,999", [72, 104, 230]), ("15,000 - 19,999", [140, 80, 236]), ("20,000 - 24,999", [210, 70, 230]), ("25,000 - 29,999", [232, 74, 74]), ("30,000+", [240, 200, 70])]),
+];
+
+/// How high a rank is among its game's, from 0, and its colour.
+fn rank_of(bit: &Bit) -> (usize, Rgb) {
+    let of = |ranks: &[(&str, Rgb)]| ranks.iter().enumerate().rev().find(|(_, r)| bit.text.trim().starts_with(r.0)).map(|(i, r)| (i, r.1));
+    let game = RANKS.iter().find(|g| g.0 == bit.title.trim()).and_then(|g| of(g.1));
+    game.or_else(|| RANKS.iter().find_map(|g| of(g.1))).unwrap_or((0, [140, 150, 170]))
+}
+
+/// A rank's sign, of RustCord's own: a cut stone, with a wing for each step up.
+fn rank_sign(ui: &Ui, r: Rect, height: usize, color: Color32) {
+    let (p, c, half) = (ui.painter(), r.center(), r.width() / 2.0);
+    let corner = |i: usize, radius: f32| c + Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_3 - std::f32::consts::FRAC_PI_2) * radius;
+    for i in (1..=4).rev() {
+        p.circle_filled(c, half * (0.62 + i as f32 * 0.11), color.gamma_multiply(0.05));
+    }
+    for side in [-1.0, 1.0] {
+        for i in 0..(height / 2 + 1).min(4) {
+            let y = i as f32 * half * 0.24 - half * 0.1;
+            let long = half * (0.36 - i as f32 * 0.05);
+            let from = c + vec2(side * half * 0.62, y);
+            p.line_segment([from, from + vec2(side * long, -long * 0.55)], Stroke::new(half * 0.12, color.gamma_multiply(0.85)));
+        }
+    }
+    for i in 0..6 {
+        // (Lit from above on the left.)
+        let light = [0.35, 0.12, 0.0, 0.0, 0.1, 0.45][i];
+        let face = color.lerp_to_gamma(Color32::WHITE, light).lerp_to_gamma(Color32::BLACK, if (1..4).contains(&i) { 0.25 } else { 0.0 });
+        p.add(Shape::convex_polygon(vec![c, corner(i, half * 0.66), corner(i + 1, half * 0.66)], face, Stroke::new(0.8_f32, face)));
+    }
+    p.add(Shape::convex_polygon((0..6).map(|i| corner(i, half * 0.3)).collect(), color.lerp_to_gamma(Color32::WHITE, 0.5), Stroke::NONE));
+}
+
+/// A small box that isn't a clock.
+fn bit_ui(ui: &Ui, r: Rect, t: &Tile, bit: &Bit, bio: &Bio, k: f32) {
+    let p = ui.painter();
+    let pic = Rect::from_center_size(pos2(r.left() + r.height() / 2.0, r.center().y), Vec2::splat(r.height() - 14.0 * k));
+    let accent = rgb(bio.accent);
+    let x = pic.right() + 9.0 * k;
+    let room = r.right() - x - 6.0 * k;
+    let title = line(ui, &t.title, bold_font(13.5 * k), Color32::WHITE, room);
+    let sub = line(ui, &t.sub, FontId::proportional(11.0 * k), white(200), room);
+    let has_bar = bit.kind == BitKind::Rank && bit.points > 0.0;
+    let h = title.size().y + if t.sub.is_empty() { 0.0 } else { sub.size().y } + if has_bar { 6.0 * k } else { 0.0 };
+    let top = r.center().y - h / 2.0;
+    if bit.kind == BitKind::Rank {
+        let (height, color) = rank_of(bit);
+        rank_sign(ui, pic, height, rgb(color));
+        if has_bar {
+            let bar = Rect::from_min_size(pos2(x, top + h - 2.5 * k), vec2(room - 4.0 * k, 3.0 * k));
+            p.rect_filled(bar, 1.5 * k, white(50));
+            p.rect_filled(bar.with_max_x(bar.left() + bar.width() * bit.points / 100.0), 1.5 * k, rgb(color));
+        }
+    } else {
+        let glyph = match bit.kind {
+            BitKind::Countdown => icon::CALENDAR,
+            BitKind::Playing => icon::GAME_CONTROLLER,
+            BitKind::Friends => icon::FRIENDS,
+            BitKind::Servers => icon::PEOPLE,
+            BitKind::Since => icon::STAR,
+            _ => icon::EDIT,
+        };
+        let emoji = Some(t.image.trim()).filter(|i| !i.is_empty() && i.chars().count() <= 8).and_then(|e| crate::ui::emoji_image(None, Some(e), false));
+        if !media(ui, pic, Rounding::same(8.0 * k), &t.image, Bio::MIDDLE, false) && !emoji.is_some_and(|uri| quiet(ui, pic.shrink(5.0 * k), uri, Color32::WHITE)) {
+            plain(ui, pic, 9.0 * k, accent.gamma_multiply(0.16));
+            p.text(pic.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0 * k), accent.lerp_to_gamma(Color32::WHITE, 0.4));
+        }
+    }
+    p.galley(pos2(x, top + title.size().y), sub, Color32::WHITE);
+    p.galley(pos2(x, top), title, Color32::WHITE);
+}
+
 fn clock_tile(look: &ClockLook) -> Tile {
-    Tile { image: String::new(), title: String::new(), sub: String::new(), more: String::new(), url: String::new(), status: None, clock: Some(look.clone()) }
+    Tile { image: String::new(), title: String::new(), sub: String::new(), more: String::new(), url: String::new(), status: None, clock: Some(look.clone()), bit: None }
 }
 
 fn shown<'a>(bio: &'a Bio, me: Option<&'a User>, custom: &'a [model::CustomBadge], store: &crate::store::Store, audio: &crate::audio::AudioPlayer) -> Shown<'a> {
@@ -596,12 +726,13 @@ fn shown<'a>(bio: &'a Bio, me: Option<&'a User>, custom: &'a [model::CustomBadge
             (None, Some(said)) => (said, None),
             (None, None) => (tr("Currently doing nothing").to_owned(), None),
         };
-        tiles.push(Tile { image: u.avatar_or_default(80), title: crate::streamer::name(u).into_owned(), sub, more: image.unwrap_or_default(), url: String::new(), status: Some(store.status_of(u.id).to_owned()), clock: None });
+        tiles.push(Tile { image: u.avatar_or_default(80), title: crate::streamer::name(u).into_owned(), sub, more: image.unwrap_or_default(), url: String::new(), status: Some(store.status_of(u.id).to_owned()), clock: None, bit: None });
     }
     if bio.clock {
         tiles.extend(bio.clocks.iter().map(clock_tile));
     }
-    let tile = |image: &str, title: &str, sub: String, url: &str| Tile { image: image.to_owned(), title: title.trim().to_owned(), sub, more: String::new(), url: url.trim().to_owned(), status: None, clock: None };
+    tiles.extend(bio.bits.iter().map(|b| bit_tile(b, store)));
+    let tile = |image: &str, title: &str, sub: String, url: &str| Tile { image: image.to_owned(), title: title.trim().to_owned(), sub, more: String::new(), url: url.trim().to_owned(), status: None, clock: None, bit: None };
     let both = |a: &str, b: &str| [a.trim(), b.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     for s in &bio.sections {
         match s {
@@ -690,7 +821,7 @@ fn white(a: u8) -> Color32 {
 const PAD: f32 = 18.0;
 const AVATAR: f32 = 68.0;
 const TILE: f32 = 58.0;
-const SONG: f32 = 72.0;
+const SONG: f32 = 96.0;
 
 /// Draws the profile in `area`, as large as fits up to `most` times its size.
 fn profile(ui: &mut Ui, area: Rect, s: &Shown, most: f32) -> (Option<Act>, Rect) {
@@ -929,7 +1060,7 @@ fn signs_ui(ui: &Ui, top: Pos2, w: f32, signs: &[(&Social, Option<&Service>)], b
 }
 
 /// The clock, the song and the services, on one of your Discord cards.
-pub(in crate::ui) fn on_card(ui: &mut Ui, bio: &Bio, audio: &crate::audio::AudioPlayer) {
+pub(in crate::ui) fn on_card(ui: &mut Ui, bio: &Bio, store: &crate::store::Store, audio: &crate::audio::AudioPlayer) {
     // (Nobody asked for a clock who never opened the builder.)
     if *bio == Bio::default() {
         return;
@@ -942,14 +1073,14 @@ pub(in crate::ui) fn on_card(ui: &mut Ui, bio: &Bio, audio: &crate::audio::Audio
         ui.add_space(10.0);
         ui.allocate_exact_size(vec2(w, h), Sense::hover()).0
     };
-    if bio.clock && bio.card.shows(CardPart::Clock) {
-        for (i, pair) in bio.clocks.chunks(2).enumerate() {
-            let r = place(ui, TILE * k);
-            let wide = (w - 8.0 * (pair.len() - 1) as f32) / pair.len() as f32;
-            for (j, look) in pair.iter().enumerate() {
-                let r = Rect::from_min_size(r.min + vec2(j as f32 * (wide + 8.0), 0.0), vec2(wide, r.height()));
-                tile_ui(ui, r, &clock_tile(look), bio, k, 90 + i * 2 + j);
-            }
+    let clocks = bio.clocks.iter().filter(|_| bio.clock && bio.card.shows(CardPart::Clock)).map(clock_tile);
+    let bits = bio.bits.iter().filter(|_| bio.card.shows(CardPart::Bits)).map(|b| bit_tile(b, store));
+    for (i, pair) in clocks.chain(bits).collect::<Vec<_>>().chunks(2).enumerate() {
+        let r = place(ui, TILE * k);
+        let wide = (w - 8.0 * (pair.len() - 1) as f32) / pair.len() as f32;
+        for (j, tile) in pair.iter().enumerate() {
+            let r = Rect::from_min_size(r.min + vec2(j as f32 * (wide + 8.0), 0.0), vec2(wide, r.height()));
+            tile_ui(ui, r, tile, bio, k, 90 + i * 2 + j);
         }
     }
     if (!bio.song.trim().is_empty() || !bio.music.trim().is_empty()) && bio.card.shows(CardPart::Song) {
@@ -998,6 +1129,10 @@ fn tile_ui(ui: &mut Ui, r: Rect, t: &Tile, bio: &Bio, k: f32, i: usize) -> bool 
     let pic = Rect::from_center_size(pos2(r.left() + r.height() / 2.0, r.center().y), Vec2::splat(r.height() - 16.0 * k));
     if let Some(look) = &t.clock {
         clock_ui(ui, r, look, bio, k);
+        return false;
+    }
+    if let Some(bit) = &t.bit {
+        bit_ui(ui, r, t, bit, bio, k);
         return false;
     }
     let circle = t.status.is_some();
@@ -1216,12 +1351,27 @@ fn heard(level: f32, gain: f32) -> f32 {
     (level * gain).sqrt().min(1.0)
 }
 
-/// The music player under the card.
+/// How high each of `count` bars of a song's wave is, from 0 to 1: its own
+/// shape, the same each time (it isn't known before it is played).
+fn wave_of(song: &str, count: usize) -> Vec<f32> {
+    let seed = song.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let phase = |k: u32| (seed.rotate_left(k * 7) % 628) as f32 / 100.0;
+    (0..count)
+        .map(|i| {
+            let x = i as f32;
+            let wave = (x * 0.55 + phase(1)).sin() * 0.3 + (x * 1.7 + phase(2)).sin() * 0.25 + (x * 0.17 + phase(3)).sin() * 0.2;
+            (0.5 + wave).clamp(0.16, 1.0)
+        })
+        .collect()
+}
+
+/// The music player: the record comes out of its sleeve and turns as it plays,
+/// and the song's wave is where it is, for real, and moves with what is heard.
 fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
     let bio = s.bio;
     let ctx = ui.ctx().clone();
     let id = ui.id().with("bio_song");
-    // A song just put there jumps in, its record spinning.
+    // A song just put there jumps in.
     let song = Id::new((bio.music.trim(), bio.song.trim()));
     let before = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<Option<Id>>(id), Some(song)));
     if before.is_some_and(|b| b != song) {
@@ -1238,90 +1388,104 @@ fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
     let going = ctx.animate_bool_with_time_and_easing(id.with("going"), s.song.playing && moves, 0.7, crate::ui::motion::ease_out);
     let level = |i: usize, gain: f32| ctx.animate_value_with_time(id.with(("level", i)), heard(s.levels[i], gain), 0.09) * going;
     let [low, middle, high] = [level(0, 2.6), level(1, 3.2), level(2, 6.0)];
-    let accent = rgb(bio.accent);
     let p = ui.painter().clone();
+    // Its colours are its cover's.
+    let cover = bio.cover.trim();
+    let tones = ctx.data(|d| d.get_temp::<[Rgb; 4]>(Id::new(("cover", cover)))).or_else(|| {
+        let tones = colours_of(&ctx, cover)?;
+        ctx.data_mut(|d| d.insert_temp(Id::new(("cover", cover)), tones));
+        Some(tones)
+    });
+    let accent = tones.map_or(rgb(bio.accent), |t| rgb(t[1]).lerp_to_gamma(Color32::WHITE, 0.45));
+    let deep = tones.map_or(Color32::from_rgb(22, 22, 28), |t| rgb(t[0]).lerp_to_gamma(Color32::BLACK, 0.45));
     panel(ui, r, bio, k, s.frost);
-    // Its own cover, large and dark, behind it.
     let round = (bio.round * k).min(r.height() / 2.0);
-    let back = media_shapes(&ctx, r, Rounding::same(round), &bio.cover, [50.0, 50.0, 260.0], false, false);
-    if !back.is_empty() {
-        p.extend(back);
-        p.add(super::blend(r, Rounding::same(round), [120, 215].map(Color32::from_black_alpha), vec2(1.0, 0.15)));
-    }
-    p.rect_stroke(r, round, Stroke::new(1.0 + 1.2 * k * bio.edge / 100.0, accent.gamma_multiply((bio.edge / 100.0 + low * 0.4).min(1.0))));
+    p.extend(media_shapes(&ctx, r, Rounding::same(round), cover, [50.0, 50.0, 220.0], false, false));
+    p.add(super::blend(r, Rounding::same(round), [deep.gamma_multiply(0.72), Color32::from_black_alpha(225)], vec2(1.0, 0.35)));
+    p.rect_stroke(r, round, Stroke::new(1.0 + 1.2 * k * bio.edge / 100.0, accent.gamma_multiply((bio.edge / 100.0 * 0.6 + low * 0.5).min(1.0))));
 
-    let radius = r.height() / 2.0 - 7.0 * k;
-    let disc = pos2(r.left() + 10.0 * k + radius, r.center().y);
+    let url = bio.music.trim();
+    let own = plays_here(url);
+    // The sleeve, and the record in it.
+    let sleeve = Rect::from_min_size(r.min + Vec2::splat(10.0 * k), Vec2::splat(r.height() - 20.0 * k));
     let dt = ctx.input(|i| i.stable_dt).min(0.1);
     let angle = ctx.data_mut(|d| {
         let angle = d.get_temp_mut_or_default::<f32>(id.with("angle"));
         *angle = (*angle + dt * going * 2.4) % std::f32::consts::TAU;
         *angle
     });
-    for i in 1..=4 {
-        p.circle_stroke(disc, radius + i as f32 * 1.5 * k, Stroke::new(1.6 * k, accent.gamma_multiply(low * 0.32 / i as f32)));
+    let out = 0.1 + 0.32 * going;
+    let disc = sleeve.center() + vec2(sleeve.width() * out, 0.0);
+    record(ui, disc, sleeve.height() * 0.46 * (1.0 + low * 0.03), cover, angle - (1.0 - come) * 5.0, accent);
+    for i in 1..=5 {
+        p.rect_stroke(sleeve.expand(i as f32 * 1.4 * k), 9.0 * k + i as f32 * 1.4 * k, Stroke::new(1.5 * k, accent.gamma_multiply(0.2 * low / i as f32)));
     }
-    record(ui, disc, radius * (1.0 + low * 0.04), &bio.cover, angle - (1.0 - come) * 5.0, accent);
+    p.rect_filled(sleeve.translate(vec2(1.5, 1.0) * k), 9.0 * k, Color32::from_black_alpha(90));
+    if !media(ui, sleeve, Rounding::same(9.0 * k), cover, Bio::MIDDLE, false) {
+        plain(ui, sleeve, 9.0 * k, accent.lerp_to_gamma(Color32::from_rgb(30, 30, 40), 0.65));
+        p.text(sleeve.center(), Align2::CENTER_CENTER, "\u{266a}", FontId::proportional(30.0 * k), Color32::WHITE);
+    }
+    p.rect_stroke(sleeve, 9.0 * k, Stroke::new(1.0_f32, white(50)));
 
-    let url = bio.music.trim();
-    let own = plays_here(url);
-    let button = Rect::from_center_size(pos2(r.right() - 28.0 * k, r.center().y), Vec2::splat(34.0 * k));
+    let button = Rect::from_center_size(pos2(r.right() - 29.0 * k, r.top() + 31.0 * k), Vec2::splat(36.0 * k));
     let mut act = None;
     if own || url.starts_with("http") {
         let hit = ui.interact(button, id.with("play"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let over = ctx.animate_bool_with_time(id.with("over"), hit.hovered(), 0.14);
         let press = if hit.is_pointer_button_down_on() { 0.9 } else { 1.0 };
         let shown = Rect::from_center_size(button.center(), button.size() * (1.0 + 0.1 * over) * press);
-        plain(ui, shown, shown.width() / 2.0, Color32::WHITE.gamma_multiply(0.88 + 0.12 * over));
+        for i in 1..=4 {
+            p.circle_stroke(shown.center(), shown.width() / 2.0 + i as f32 * 1.6 * k, Stroke::new(1.6 * k, accent.gamma_multiply((0.12 + 0.35 * low) / i as f32)));
+        }
+        plain(ui, shown, shown.width() / 2.0, accent.lerp_to_gamma(Color32::WHITE, 0.55 + 0.45 * over));
         // (A page isn't played here: an arrow out, not a play button.)
-        let glyph = if !own { icon::LINK } else if s.song.playing { icon::PAUSE } else { icon::PLAY };
+        let glyph = if !own { icon::OPEN_EXTERNAL } else if s.song.playing { icon::PAUSE } else { icon::PLAY };
         p.text(shown.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0 * k * press), Color32::from_rgb(16, 16, 18));
         let hint = if !own { "Opens in your browser" } else if s.song.playing { "Pause" } else { "Play" };
         if hit.on_hover_text(tr(hint)).clicked() {
             act = Some(if own { Act::Song } else { Act::Open(url.to_owned()) });
         }
     }
-    let x = disc.x + radius + 13.0 * k;
-    let end = button.left() - 12.0 * k;
-    // The bars beside its name are what is heard: low notes in the middle.
-    let bars = [high, middle, low, middle * 0.8, high * 0.9];
-    let bars_w = if own { bars.len() as f32 * 4.5 * k * going } else { 0.0 };
+
+    let x = disc.x.max(sleeve.right()) + sleeve.height() * (0.46 - 0.36 * (1.0 - going)) * out.min(0.42) / 0.42 + 14.0 * k;
+    let end = button.left() - 8.0 * k;
     let title = if bio.song.trim().is_empty() { tr("Music") } else { bio.song.trim() };
-    let title = line(ui, title, bold_font(14.0 * k), Color32::WHITE, end - x - bars_w - 6.0 * k);
-    let artist = line(ui, bio.artist.trim(), FontId::proportional(11.5 * k), white(185), end - x);
-    let text_h = title.size().y + if bio.artist.trim().is_empty() { 0.0 } else { artist.size().y + 1.0 };
-    let top = if own { r.top() + 10.0 * k } else { r.center().y - text_h / 2.0 };
-    p.galley(pos2(x, top), title.clone(), Color32::WHITE);
-    p.galley(pos2(x, top + title.size().y + 1.0), artist, Color32::WHITE);
-    for (i, bar) in bars.into_iter().enumerate().filter(|_| own && going > 0.02) {
-        let high = (3.0 + 12.0 * bar) * k * going;
-        let at = pos2(end - bars_w + (i as f32 * 4.5 + 1.4) * k, top + title.size().y / 2.0);
-        p.rect_filled(Rect::from_center_size(at, vec2(2.8 * k, high)), 1.4 * k, accent);
+    let title = p.layout_no_wrap(title.to_owned(), bold_font(15.5 * k), Color32::WHITE);
+    let top = r.top() + if own { 13.0 * k } else { 24.0 * k };
+    // (A name longer than its place goes round while the song plays.)
+    let room = Rect::from_min_max(pos2(x, top - 2.0), pos2(end, top + title.size().y + 2.0));
+    let lane = p.with_clip_rect(room.intersect(ui.clip_rect()));
+    let round_by = title.size().x + 28.0 * k;
+    let along = if title.size().x > room.width() { (ctx.input(|i| i.time) as f32 * 26.0 * k * going) % round_by } else { 0.0 };
+    let still = if along > 0.0 { title.clone() } else { line(ui, title.text(), bold_font(15.5 * k), Color32::WHITE, end - x) };
+    lane.galley(pos2(x - along, top), still, Color32::WHITE);
+    if along > 0.0 {
+        lane.galley(pos2(x - along + round_by, top), title.clone(), Color32::WHITE);
     }
+    let artist = line(ui, bio.artist.trim(), medium(12.0 * k), accent, end - x);
+    p.galley(pos2(x, top + title.size().y + 1.0), artist, accent);
     if own {
-        // Where it is, for real, and to go elsewhere in it: a wave that rolls as it plays.
         let (at, long) = (s.song.position, s.song.duration);
-        let y = r.bottom() - 15.0 * k;
-        let small = |x: f32, align: Align2, d: Option<Duration>| p.text(pos2(x, y), align, d.map_or("-:--".into(), crate::audio::fmt_time), FontId::proportional(10.5 * k), white(185));
-        let a = small(x, Align2::LEFT_CENTER, Some(at));
-        let b = small(end, Align2::RIGHT_CENTER, long);
-        let bar = Rect::from_min_max(pos2(a.left() + 30.0 * k, y - 2.0 * k), pos2(b.left() - 8.0 * k, y + 2.0 * k));
         let done = long.filter(|l| !l.is_zero()).map_or(0.0, |l| (at.as_secs_f32() / l.as_secs_f32()).min(1.0));
-        let upto = bar.left() + bar.width() * done;
-        p.line_segment([pos2(upto, y), pos2(bar.right(), y)], Stroke::new(2.5 * k, white(60)));
+        let bar = Rect::from_min_max(pos2(x, r.bottom() - 36.0 * k), pos2(r.right() - 12.0 * k, r.bottom() - 20.0 * k));
+        let hit = ui.interact(bar.expand2(vec2(0.0, 5.0)), id.with("seek"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let over = hit.hover_pos().map(|at| (at.x - bar.left()) / bar.width());
+        let step = 4.6 * k;
+        let count = (bar.width() / step) as usize;
         let time = ctx.input(|i| i.time) as f32;
-        let tall = going * (1.2 + 2.4 * middle.max(low)) * k;
-        let wave: Vec<Pos2> = (0..=((upto - bar.left()) / 1.5) as usize)
-            .map(|i| i as f32 * 1.5)
-            // (Flat at both ends, where the line and the knob are.)
-            .map(|dx| pos2(bar.left() + dx, y + (dx / (3.4 * k) - time * 5.0).sin() * tall * (dx / (8.0 * k)).min((upto - bar.left() - dx) / (8.0 * k)).clamp(0.0, 1.0)))
-            .collect();
-        if wave.len() > 1 {
-            p.add(Shape::line(wave, Stroke::new(2.5 * k, accent)));
+        for (i, tall) in wave_of(url, count).into_iter().enumerate() {
+            let share = i as f32 / count as f32;
+            // Low notes move its left, high ones its right.
+            let loud = if share < 0.4 { low } else if share < 0.75 { middle } else { high };
+            let dance = going * loud * (0.55 + 0.45 * (time * 9.0 + i as f32 * 1.9).sin());
+            let high = (bar.height() * (tall * (1.0 - 0.35 * going) + dance)).clamp(2.5 * k, bar.height() * 1.25);
+            let played = share <= done && done > 0.0;
+            let color = if played { accent } else if over.is_some_and(|o| share <= o) { white(150) } else { white(80) };
+            p.rect_filled(Rect::from_center_size(pos2(bar.left() + (i as f32 + 0.5) * step, bar.center().y), vec2(2.8 * k, high)), 1.4 * k, color);
         }
-        let hit = ui.interact(bar.expand2(vec2(0.0, 7.0)), id.with("seek"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let over = ctx.animate_bool_with_time(id.with("seek_over"), hit.hovered(), 0.14);
-        p.rect_filled(Rect::from_center_size(pos2(upto, y), vec2(4.0, 11.0 + 3.0 * over) * k), 2.0 * k, Color32::WHITE);
+        let small = |x: f32, align: Align2, d: Option<Duration>| p.text(pos2(x, r.bottom() - 10.0 * k), align, d.map_or("-:--".into(), crate::audio::fmt_time), FontId::proportional(10.0 * k), white(190));
+        small(bar.left(), Align2::LEFT_CENTER, Some(at));
+        small(bar.right(), Align2::RIGHT_CENTER, long);
         if let Some(to) = hit.interact_pointer_pos().filter(|_| hit.clicked() && long.is_some()) {
             act = Some(Act::Seek((to.x - bar.left()) / bar.width()));
         }
@@ -1454,24 +1618,27 @@ impl RustCord {
         let mut asks = Vec::new();
         let page = self.glass.bio.page;
         if page == Page::Pictures {
+            self.look_at_pictures();
             self.glass.bio.mine = self.store.me_id().and_then(|me| self.picture_colors(me));
             self.people_found();
         }
         {
-            let super::control::ControlCentre { look, bio: desk, .. } = &mut self.glass;
+            let super::control::ControlCentre { look, bio: desk, studio, .. } = &mut self.glass;
             let bio = &mut look.bio;
+            let sight = Sight { senses: Some(&studio.senses), like: like_url(bio, desk.gallery.as_ref().map(|g| g.slot), self.store.me.as_ref()), model: studio.model_on_way(), here: super::eyes::here() };
             match page {
                 Page::Me => me_page(ui, t, bio),
                 Page::Pictures => {
                     note(ui, t, "Search here, pick a face from your Discord, paste any link (a page's too), or take a file. GIFs and MP4 clips move.");
-                    picture_field(ui, t, desk, bio, Slot::Avatar, "Avatar", &mut asks);
+                    picture_field(ui, t, desk, bio, &sight, Slot::Avatar, "Avatar", &mut asks);
                     place_of(ui, t, &mut bio.avatar_at, !bio.avatar.trim().is_empty(), "avatar");
-                    picture_field(ui, t, desk, bio, Slot::Banner, "Banner", &mut asks);
+                    picture_field(ui, t, desk, bio, &sight, Slot::Banner, "Banner", &mut asks);
                     place_of(ui, t, &mut bio.banner_at, !bio.banner.trim().is_empty(), "banner");
-                    picture_field(ui, t, desk, bio, Slot::Background, "Background", &mut asks);
+                    picture_field(ui, t, desk, bio, &sight, Slot::Background, "Background", &mut asks);
                     place_of(ui, t, &mut bio.background_at, !bio.background.trim().is_empty(), "background");
                 }
                 Page::Card => card_page(ui, t, bio),
+                Page::Bits => bits_page(ui, t, bio),
                 Page::Frame | Page::Discord => {}
                 Page::Badges => badges_page(ui, t, bio, custom.is_empty()),
                 Page::Socials => socials_page(ui, t, desk, bio),
@@ -1481,8 +1648,8 @@ impl RustCord {
                     music_search(ui, t, desk, bio, &self.audio, &mut asks);
                     field(ui, t, "Song", &mut bio.song, "Song title", 80);
                     field(ui, t, "Artist", &mut bio.artist, "Artist", 80);
-                    picture_field(ui, t, desk, bio, Slot::Cover, "Cover", &mut asks);
-                    picture_field(ui, t, desk, bio, Slot::Song, "Song file or link", &mut asks);
+                    picture_field(ui, t, desk, bio, &Sight::none(), Slot::Cover, "Cover", &mut asks);
+                    picture_field(ui, t, desk, bio, &Sight::none(), Slot::Song, "Song file or link", &mut asks);
                     note(ui, t, "A sound file (MP3, OGG, WAV, FLAC, M4A) plays right here. A YouTube, Spotify or SoundCloud link opens in your browser.");
                 }
                 Page::Order => order_page(ui, t, bio),
@@ -1505,8 +1672,25 @@ impl RustCord {
     /// Who is known by now, for a gallery of people that is open: it grows as
     /// servers' lists arrive.
     fn people_found(&mut self) {
+        let channel = self.glass.bio.gallery.as_ref().and_then(|g| g.channel);
+        let answer = channel.and_then(|c| self.api_take(&format!("{PICS_TAG}{c}")));
         let desk = &mut self.glass.bio;
         let Some(g) = desk.gallery.as_mut().filter(|g| g.people) else { return };
+        if channel.is_some() {
+            if let Some(answer) = answer {
+                (g.waiting, g.since) = (0, Instant::now());
+                match answer {
+                    Ok(page) => {
+                        let (found, oldest) = pictures_in(&page);
+                        let suit: Vec<Found> = found.iter().filter(|f| fits(f.size[0] as f32, f.size[1] as f32, g.slot.wide())).cloned().collect();
+                        g.add(if suit.len() >= 6 { suit } else { found }.into_iter());
+                        g.before = oldest;
+                    }
+                    Err(e) => g.error = Some(e),
+                }
+            }
+            return;
+        }
         if desk.people_at.is_some_and(|at| at.elapsed() < Duration::from_millis(1200)) {
             return;
         }
@@ -1521,7 +1705,30 @@ impl RustCord {
         };
         g.placed = g.found.len();
         desk.guilds = self.store.guild_order.iter().filter_map(|id| Some((*id, self.store.guilds.get(id)?.guild.name.clone()))).collect();
+        let mut channels: Vec<(Sku, String)> = self.store.channels.values().filter(|c| matches!(c.kind, 0 | 5) && !c.nsfw && c.guild_id.is_some() && !self.store.is_hidden(c)).filter_map(|c| {
+            let name = c.name.as_ref().filter(|n| is_for_pictures(n))?;
+            Some((c.id, format!("{name} · {}", self.store.guilds.get(&c.guild_id?)?.guild.name)))
+        }).collect();
+        channels.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        channels.truncate(60);
+        desk.channels = channels;
         self.ctx.request_repaint_after(Duration::from_millis(1300));
+    }
+
+    /// Gives the pictures found, and the one of yours they are to be like, to
+    /// the model that sees what is in them.
+    fn look_at_pictures(&mut self) {
+        if !super::eyes::here() {
+            return;
+        }
+        let Some(g) = self.glass.bio.gallery.as_ref().filter(|g| g.matching && (!g.people || g.channel.is_some())) else { return };
+        let Some(like) = like_url(&self.glass.look.bio, Some(g.slot), self.store.me.as_ref()) else { return };
+        let all: Vec<String> = std::iter::once(like).chain(g.found[g.placed..].iter().take(LOOKED).map(|f| f.thumb.clone())).collect();
+        let desk = &mut self.glass.bio;
+        let new: Vec<Job> = all.into_iter().filter(|u| desk.looked.insert(u.clone())).map(Job::Thumb).collect();
+        if !new.is_empty() {
+            self.studio_send(new);
+        }
     }
 
     fn bio_ask(&mut self, ctx: &egui::Context, ask: Ask) {
@@ -1534,6 +1741,23 @@ impl RustCord {
             Ask::Pictures(jobs) => self.studio_send(jobs),
             Ask::Songs(q) => self.studio_send(vec![Job::Songs(q)]),
             Ask::Listen(url) => self.audio_toggle(&url),
+            Ask::Channel(channel, before) => {
+                let before = before.map_or(String::new(), |b| format!("&before={b}"));
+                self.api(&format!("{PICS_TAG}{channel}"), reqwest::Method::GET, format!("/channels/{channel}/messages?limit=100{before}"), None);
+            }
+            Ask::Keep(slot, url) => {
+                let used = format!("{}{}", self.glass.look.to_json(), self.glass.saved_presets);
+                self.glass.bio.file = keep_link(ctx, url, used).map(|rx| (slot, rx));
+            }
+            Ask::Model => {
+                self.glass.studio.model_comes();
+                self.studio_send(vec![Job::Model]);
+            }
+            Ask::Again => self.glass.bio.people_at = None,
+            Ask::Discover => {
+                self.glass.open = false;
+                self.open_discover_for("pfp");
+            }
             Ask::Members(guild) => {
                 // As when the server is opened: who is in its first channel's list.
                 let first = self.store.channels.values().filter(|c| c.guild_id == Some(guild) && c.kind == 0 && !self.store.is_hidden(c)).min_by_key(|c| (c.position, c.id)).map(|c| c.id);
@@ -1623,6 +1847,15 @@ enum Ask {
     Songs(String),
     Listen(String),
     Members(Sku),
+    /// A channel's messages, before this one.
+    Channel(Sku, Option<Sku>),
+    /// A picture of a channel, to be this computer's.
+    Keep(Slot, String),
+    /// The model that sees what is in pictures.
+    Model,
+    Discover,
+    /// People again, at once.
+    Again,
 }
 
 fn hint(text: &str) -> RichText {
@@ -1708,10 +1941,80 @@ fn card_page(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     }
     subheading(ui, t, "On the card");
     switch(ui, t, "My Discord", "Your status, and what you are playing or listening to right now.", &mut bio.discord);
+}
+
+/// The small boxes: ranks, notes, days… and the clocks.
+fn bits_page(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
+    const KINDS: [(BitKind, &str); 7] = [(BitKind::Rank, "Rank in a game"), (BitKind::Note, "A note"), (BitKind::Countdown, "Days until"), (BitKind::Playing, "What I play now"), (BitKind::Friends, "Friends online"), (BitKind::Servers, "My servers"), (BitKind::Since, "Days on Discord")];
+    subheading(ui, t, "Add a box");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (kind, name) in KINDS {
+            if Button::secondary(name).size(Size::Sm).enabled(bio.bits.len() < Bio::BITS).show(ui, t).clicked() {
+                let (title, text) = if kind == BitKind::Rank { (RANKS[0].0, RANKS[0].1[0].0) } else { ("", "") };
+                bio.bits.push(Bit { kind, title: title.to_owned(), text: text.to_owned(), ..Bit::default() });
+            }
+        }
+    });
+    ui.add_space(8.0);
+    let (mut act, len) = (None, bio.bits.len());
+    for (i, bit) in bio.bits.iter_mut().enumerate() {
+        ui.push_id(("bit", i), |ui| {
+            Frame::none().fill(t.bg_hover).rounding(12.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr(KINDS.iter().find(|k| k.0 == bit.kind).map_or("", |k| k.1))).size(14.0).color(t.header_primary));
+                    if let Some(m) = tools(ui, t, i, len) {
+                        act = Some((i, m));
+                    }
+                });
+                match bit.kind {
+                    BitKind::Rank => rank_fields(ui, t, bit),
+                    BitKind::Note => {
+                        field(ui, t, "Title", &mut bit.title, "e.g. My mood", 40);
+                        field(ui, t, "Text", &mut bit.text, "A short line", 80);
+                        field(ui, t, "An emoji or a picture link (optional)", &mut bit.picture, "\u{1f319}", 500);
+                    }
+                    BitKind::Countdown => {
+                        field(ui, t, "Title", &mut bit.title, "e.g. My birthday", 40);
+                        field(ui, t, "The day", &mut bit.text, "2027-01-31", 10);
+                        field(ui, t, "An emoji or a picture link (optional)", &mut bit.picture, "\u{1f382}", 500);
+                    }
+                    _ => {}
+                }
+            });
+        });
+        ui.add_space(8.0);
+    }
+    match act {
+        Some((i, Move::Up)) => bio.bits.swap(i, i - 1),
+        Some((i, Move::Down)) => bio.bits.swap(i, i + 1),
+        Some((i, Move::Del)) => drop(bio.bits.remove(i)),
+        None => {}
+    }
     switch(ui, t, "Clock", "The time where you are, and in other cities.", &mut bio.clock);
     if bio.clock {
         clocks_page(ui, t, bio);
     }
+}
+
+fn rank_fields(ui: &mut Ui, t: &Theme, bit: &mut Bit) {
+    ui.add_space(6.0);
+    let games: Vec<(usize, &str)> = RANKS.iter().enumerate().map(|(i, g)| (i, g.0)).collect();
+    let game = RANKS.iter().position(|g| g.0 == bit.title.trim());
+    if let Some(i) = choice(ui, t, &games, game.unwrap_or(usize::MAX)) {
+        (bit.title, bit.text) = (RANKS[i].0.to_owned(), RANKS[i].1[0].0.to_owned());
+    }
+    ui.add_space(8.0);
+    if let Some(game) = game {
+        let ranks: Vec<(usize, &str)> = RANKS[game].1.iter().enumerate().map(|(i, r)| (i, r.0)).collect();
+        if let Some(i) = choice(ui, t, &ranks, rank_of(bit).0) {
+            bit.text = ranks[i].1.to_owned();
+        }
+    }
+    field(ui, t, "Game", &mut bit.title, "Any game", 40);
+    field(ui, t, "Rank", &mut bit.text, "e.g. Diamond 2", 40);
+    amounts(ui, t, &mut [("Points in this rank", &mut bit.points, 100.0, percent)]);
 }
 
 /// The clocks: their faces and cities.
@@ -1771,13 +2074,14 @@ fn card_shapes() -> [(&'static str, Card); 6] {
     ]
 }
 
-const CARD_PARTS: [(CardPart, &str); 15] = [
+const CARD_PARTS: [(CardPart, &str); 16] = [
     (CardPart::Banner, "Banner"),
     (CardPart::Status, "Status"),
     (CardPart::Chips, "Server tag and badges"),
     (CardPart::About, "About"),
     (CardPart::Nitro, "Nitro countdown"),
     (CardPart::Clock, "Clock"),
+    (CardPart::Bits, "Boxes"),
     (CardPart::Song, "Song"),
     (CardPart::Socials, "Socials"),
     (CardPart::Edit, "Edit Profile"),
@@ -1844,7 +2148,7 @@ fn place_of(ui: &mut Ui, t: &Theme, at: &mut [f32; 3], there: bool, id: &str) {
 
 /// A picture's (or song's) link, with the gallery, a file of your own, and what
 /// came of the link.
-fn picture_field(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, slot: Slot, label: &str, asks: &mut Vec<Ask>) {
+fn picture_field(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, sight: &Sight, slot: Slot, label: &str, asks: &mut Vec<Ask>) {
     let song = slot == Slot::Song;
     // What it is to go with: the profile's other large picture, or your face.
     let near = desk.gallery.as_ref().is_some_and(|g| g.slot == slot).then(|| {
@@ -1882,7 +2186,7 @@ fn picture_field(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, slot: S
                     desk.gallery = (!here).then(|| Gallery::new(slot, moving, false, typed));
                 }
             }
-            if matches!(slot, Slot::Avatar | Slot::Banner) {
+            if matches!(slot, Slot::Avatar | Slot::Banner | Slot::Background) {
                 let here = open && desk.gallery.as_ref().is_some_and(|g| g.people);
                 let b = if here { Button::primary("From Discord") } else { Button::secondary("From Discord") };
                 if b.size(Size::Sm).show(ui, t).clicked() {
@@ -1904,11 +2208,15 @@ fn picture_field(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, slot: S
             ui.label(RichText::new(text).size(12.5).color(if bad { t.danger } else { t.text_muted }));
         }
     }
-    let Desk { gallery: open, colours, guilds, people_at, .. } = desk;
+    let Desk { gallery: open, colours, guilds, channels, people_at, .. } = desk;
     if let Some(g) = open.as_mut().filter(|g| g.slot == slot) {
         let before = (g.guild, g.typed.clone());
-        if let Some(found) = gallery(ui, t, g, near, colours, guilds, asks) {
-            *value = found;
+        if let Some(found) = gallery(ui, t, g, near, sight, colours, (guilds, channels), asks) {
+            if g.channel.is_some() {
+                asks.push(Ask::Keep(slot, found));
+            } else {
+                *value = found;
+            }
         }
         if g.people && before != (g.guild, g.typed.clone()) {
             *people_at = None;
@@ -1980,9 +2288,109 @@ fn colours_of(ctx: &egui::Context, url: &str) -> Option<[Rgb; 4]> {
     Some(crate::palette::scheme(&few, SIDE, SIDE))
 }
 
+/// What the model that sees what is in pictures knows of those here.
+struct Sight<'a> {
+    senses: Option<&'a HashMap<String, Option<Gist>>>,
+    /// It is on this computer; or how much of it, while it comes.
+    here: bool,
+    model: Option<f32>,
+    /// The picture of yours that others are to be like.
+    like: Option<String>,
+}
+
+impl Sight<'_> {
+    fn none() -> Self {
+        Self { senses: None, here: false, model: None, like: None }
+    }
+    fn of(&self, url: &str) -> Option<&Gist> {
+        self.senses?.get(url)?.as_ref()
+    }
+    fn mine(&self) -> Option<&Gist> {
+        self.of(self.like.as_ref()?)
+    }
+    /// It is still being looked at.
+    fn looking(&self) -> bool {
+        self.here && self.like.as_ref().is_some_and(|l| !self.senses.is_some_and(|s| s.contains_key(l)))
+    }
+    /// Where your picture is, as two searches: an anime with a field under the
+    /// sky asks for "anime field" and "anime sky".
+    fn scenes(&self) -> Option<[String; 2]> {
+        let mine = self.mine()?;
+        let drawn = super::eyes::words(mine).iter().any(|w| w.starts_with("anime") || matches!(*w, "manga" | "cartoon" | "chibi" | "digital art"));
+        let mut two = super::eyes::scenery(mine).into_iter().map(|w| if drawn { format!("anime {w}") } else { w.to_owned() });
+        Some([two.next()?, two.next()?])
+    }
+}
+
+/// The picture that those for `slot` are to be like: your face for the wide
+/// ones, and one of those for your face.
+fn like_url(bio: &Bio, slot: Option<Slot>, me: Option<&User>) -> Option<String> {
+    let face = Some(bio.avatar.trim().to_owned()).filter(|a| !a.is_empty()).or_else(|| Some(me.filter(|m| m.avatar.is_some())?.real_avatar(256)));
+    let url = match slot? {
+        Slot::Banner | Slot::Background => face?,
+        Slot::Avatar => [&bio.banner, &bio.background].into_iter().map(|u| u.trim().to_owned()).find(|u| !u.is_empty())?,
+        _ => return None,
+    };
+    match person_look::file_of(&url) {
+        Some(file) => Some(format!("{}{}", super::net::LOCAL, file.display())),
+        None => Some(url),
+    }
+}
+
+/// The pictures in a page of a channel's messages, and the oldest message of it.
+fn pictures_in(page: &Value) -> (Vec<Found>, Option<Sku>) {
+    let messages = page.as_array().map(Vec::as_slice).unwrap_or_default();
+    let of = |a: &Value| {
+        let (url, proxy) = (a["url"].as_str()?, a["proxy_url"].as_str()?);
+        let size = [a["width"].as_u64()? as u32, a["height"].as_u64()? as u32];
+        let kind = ending(url);
+        if !PICTURES.contains(&kind.as_str()) || !url.starts_with("https://cdn.discordapp.com/") || size.contains(&0) {
+            return None;
+        }
+        // (One that moves is shown as it is; of the others a small one will do.)
+        let k = (480.0 / size[0].max(size[1]) as f32).min(1.0);
+        let thumb = if matches!(kind.as_str(), "gif" | "mp4") { proxy.to_owned() } else { format!("{}{}width={}&height={}", proxy.trim_end_matches('&'), if proxy.contains('?') { "&" } else { "?" }, (size[0] as f32 * k) as u32, (size[1] as f32 * k) as u32) };
+        Some(Found { thumb, full: url.to_owned(), size })
+    };
+    let found = messages.iter().flat_map(|m| m["attachments"].as_array().into_iter().flatten()).filter_map(of).collect();
+    (found, messages.last().and_then(|m| m["id"].as_str()?.parse().ok()).map(Sku))
+}
+
+/// Whether a channel's name says that people send profile pictures in it.
+fn is_for_pictures(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["pfp", "avatar", "icon", "banner", "gif", "wallpaper", "matching", "aesthetic", "anime-pic", "افتار", "أفتار", "بنر", "صور", "خلفيات", "رمزيات", "بروفايل"].iter().any(|w| name.contains(w))
+}
+
+/// Takes the picture at `url` to this computer, on a thread: Discord's links
+/// to what was sent in a channel end after a day.
+fn keep_link(ctx: &egui::Context, url: String, used: String) -> Option<Receiver<Result<String, String>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = ctx.clone();
+    std::thread::Builder::new()
+        .name("rustcord-bio-link".into())
+        .spawn(move || {
+            let kept = || {
+                let bytes = crate::net_images::fetch_uncached(&url, Instant::now() + Duration::from_secs(60), &|| false).ok_or("it couldn't be loaded")?;
+                let file = std::env::temp_dir().join(format!("rustcord-bio-{}.{}", std::process::id(), ending(&url)));
+                std::fs::write(&file, &bytes).map_err(|e| e.to_string())?;
+                let kept = keep_file(&file, &used);
+                let _ = std::fs::remove_file(&file);
+                kept
+            };
+            let _ = tx.send(kept());
+            ctx.request_repaint();
+        })
+        .ok()?;
+    Some(rx)
+}
+
+/// So many pictures at a time are looked at: each takes a core a quarter of a second.
+const LOOKED: usize = 48;
+
 impl Gallery {
     fn new(slot: Slot, moving: bool, people: bool, typed: String) -> Self {
-        Self { slot, moving, people, guild: None, matching: slot.wide(), page: 0, gifs: Vec::new(), placed: 0, since: Instant::now(), typed, asked: None, edited: None, found: Vec::new(), waiting: 0, error: None }
+        Self { slot, moving, people, guild: None, channel: None, before: None, matching: true, page: 0, gifs: Vec::new(), placed: 0, since: Instant::now(), typed, asked: None, edited: None, found: Vec::new(), waiting: 0, error: None }
     }
 
     /// More that was found, each picture once.
@@ -1991,29 +2399,36 @@ impl Gallery {
         self.found.extend(more.filter(|f| seen.insert(f.full.clone())));
     }
 
-    fn ask(&mut self, words: &str, near: Option<[Rgb; 4]>, asks: &mut Vec<Ask>) {
+    /// `also`: another search that belongs to the same.
+    fn ask(&mut self, words: &str, also: Option<&str>, near: Option<[Rgb; 4]>, asks: &mut Vec<Ask>) {
         if self.moving {
             self.gifs = gif_words(words, self.slot.wide(), self.page);
+            self.gifs.extend(also.map(|a| gif_words(a, self.slot.wide(), self.page).swap_remove(0)));
             self.waiting = self.gifs.len();
             asks.extend(self.gifs.iter().cloned().map(Ask::Gifs));
         } else {
-            let jobs = search(words, self.slot.wide(), near.filter(|_| self.matching).map(|c| c[1]), self.page + 1);
+            let mut jobs = search(words, self.slot.wide(), near.filter(|_| self.matching).map(|c| c[1]), self.page + 1);
+            if let Some(url) = also.and_then(|a| studio::wallhaven(a, self.slot.wide(), None, self.page + 1)) {
+                jobs.push(Job::Ask { tag: format!("{TAG}wall|{words}"), url, body: Body::None });
+            }
             self.waiting = jobs.len();
             asks.push(Ask::Pictures(jobs));
         }
         self.since = Instant::now();
     }
 
-    /// Puts what came last in its order: nearest to the profile's colours, or
-    /// the sharpest first. False while colours are still being looked at.
-    fn place(&mut self, ctx: &egui::Context, colours: &mut HashMap<String, [Rgb; 4]>, near: Option<[Rgb; 4]>) -> bool {
+    /// Puts what came last in its order: what is in it like your picture and
+    /// its colours near the profile's, or the sharpest first. False while they
+    /// are still being looked at.
+    fn place(&mut self, ctx: &egui::Context, colours: &mut HashMap<String, [Rgb; 4]>, near: Option<[Rgb; 4]>, sight: &Sight) -> bool {
         if self.placed == self.found.len() {
             return true;
         }
         let new = &mut self.found[self.placed..];
-        if let Some(near) = near.filter(|_| self.matching) {
+        let mine = sight.mine();
+        if self.matching && (near.is_some() || mine.is_some()) {
             let mut left = 0;
-            for f in new.iter() {
+            for f in new.iter().filter(|_| near.is_some()) {
                 if !colours.contains_key(&f.thumb) {
                     match colours_of(ctx, &f.thumb) {
                         Some(c) => drop(colours.insert(f.thumb.clone(), c)),
@@ -2021,12 +2436,18 @@ impl Gallery {
                     }
                 }
             }
+            let unseen = if mine.is_some() { new.iter().take(LOOKED).filter(|f| !sight.senses.is_some_and(|s| s.contains_key(&f.thumb))).count() } else { 0 };
             // (Not for ever: one that never comes goes last.)
-            if left > 0 && self.since.elapsed() < Duration::from_secs(4) {
+            if (left > 0 && self.since.elapsed() < Duration::from_secs(4)) || (unseen > 0 && self.since.elapsed() < Duration::from_secs(15)) {
                 ctx.request_repaint_after(Duration::from_millis(60));
                 return false;
             }
-            let far = |f: &Found| colours.get(&f.thumb).map_or(f64::MAX, |c| crate::palette::apart(near, *c));
+            let far = |f: &Found| {
+                let colour = near.map_or(0.0, |near| colours.get(&f.thumb).map_or(1e3, |c| crate::palette::apart(near, *c)));
+                // (What is in it goes before its colours.)
+                let sense = mine.map_or(0.0, |mine| sight.of(&f.thumb).map_or(1e3, |s| 4.0 * f64::from(1.0 - super::eyes::alike(mine, s))));
+                colour + sense
+            };
             new.sort_by(|a, b| far(a).total_cmp(&far(b)));
         } else {
             new.sort_by_key(|f| std::cmp::Reverse(f.size[1] / 700));
@@ -2123,23 +2544,28 @@ fn music_search(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, audio: &
 const WORDS: [&str; 10] = ["Anime", "Dark", "Aesthetic", "Sad", "Cars", "Space", "City", "Nature", "Gaming", "Black and white"];
 
 /// The gallery: a search, and what it found. The picture picked.
-fn gallery(ui: &mut Ui, t: &Theme, g: &mut Gallery, near: Option<[Rgb; 4]>, colours: &mut HashMap<String, [Rgb; 4]>, guilds: &[(Sku, String)], asks: &mut Vec<Ask>) -> Option<String> {
+#[allow(clippy::too_many_arguments)]
+fn gallery(ui: &mut Ui, t: &Theme, g: &mut Gallery, near: Option<[Rgb; 4]>, sight: &Sight, colours: &mut HashMap<String, [Rgb; 4]>, (guilds, channels): (&[(Sku, String)], &[(Sku, String)]), asks: &mut Vec<Ask>) -> Option<String> {
     let mut picked = None;
-    let first = g.placed == 0 && !g.people;
+    let first = g.placed == 0 && (!g.people || g.channel.is_some());
     ui.add_space(6.0);
     let shown = Frame::none().fill(t.bg_hover).rounding(12.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if g.people {
-            note(ui, t, if g.slot == Slot::Banner { "Banners of the profiles you have opened. Open more, and they come here." } else { "Faces of people in your servers. Press a server to bring in more of its members." });
+            note(ui, t, match g.slot {
+                _ if g.channel.is_some() => "Pictures sent in this channel.",
+                Slot::Avatar => "Faces of people in your servers. Press a server for more of its members, or a channel where people send pictures.",
+                _ => "Banners of the profiles you have opened, or press a channel where people send pictures.",
+            });
             ui.add_space(4.0);
         }
         let says = if g.people { "Search a name" } else { "Search" };
-        if ui.add(TextEdit::singleline(&mut g.typed).hint_text(hint(says)).char_limit(60).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY)).changed() {
+        if g.channel.is_none() && ui.add(TextEdit::singleline(&mut g.typed).hint_text(hint(says)).char_limit(60).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY)).changed() {
             g.edited = Some(Instant::now());
         }
         ui.add_space(6.0);
         let chips: &[&str] = if g.people { &[] } else if g.slot == Slot::Banner { &BANNER_WORDS } else { &WORDS };
-        egui::ScrollArea::vertical().id_salt("bio_chips").max_height(76.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("bio_chips").max_height(if g.people { 116.0 } else { 76.0 }).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for w in chips {
@@ -2148,21 +2574,48 @@ fn gallery(ui: &mut Ui, t: &Theme, g: &mut Gallery, near: Option<[Rgb; 4]>, colo
                         g.edited = None;
                     }
                 }
-                if g.people && g.slot == Slot::Avatar {
-                    let all = std::iter::once((None, tr("All my servers"))).chain(guilds.iter().map(|(id, name)| (Some(*id), name.as_str())));
-                    for (id, name) in all {
-                        let button = if g.guild == id { Button::primary(name) } else { Button::secondary(name) };
-                        if button.size(Size::Sm).show(ui, t).clicked() {
-                            g.guild = id;
-                            asks.extend(id.map(Ask::Members));
-                        }
+                if !g.people {
+                    return;
+                }
+                let servers = guilds.iter().filter(|_| g.slot == Slot::Avatar).map(|(id, name)| (Some(*id), name.as_str()));
+                for (id, name) in std::iter::once((None, tr(if g.slot == Slot::Avatar { "All my servers" } else { "Profiles I opened" }))).chain(servers) {
+                    let on = g.channel.is_none() && g.guild == id;
+                    if if on { Button::primary(name) } else { Button::secondary(name) }.size(Size::Sm).show(ui, t).clicked() {
+                        (g.guild, g.channel, g.edited, g.error) = (id, None, None, None);
+                        asks.extend(id.map(Ask::Members));
+                        asks.push(Ask::Again);
                     }
+                }
+                for (id, name) in channels {
+                    let name = format!("# {name}");
+                    if if g.channel == Some(*id) { Button::primary(&name) } else { Button::secondary(&name) }.size(Size::Sm).show(ui, t).clicked() && g.channel != Some(*id) {
+                        (g.channel, g.before, g.error, g.waiting, g.placed) = (Some(*id), None, None, 1, 0);
+                        g.found.clear();
+                        asks.push(Ask::Channel(*id, None));
+                    }
+                }
+                if Button::secondary("Find picture servers").size(Size::Sm).show(ui, t).clicked() {
+                    asks.push(Ask::Discover);
                 }
             });
         });
         ui.add_space(6.0);
-        if !g.people && near.is_some() && switch(ui, t, "Match my profile's colours", "Those that go with your picture and banner come first.", &mut g.matching) {
-            g.asked = None;
+        let web = !g.people;
+        let sorted = web || g.channel.is_some();
+        if sorted && (near.is_some() || sight.like.is_some()) && switch(ui, t, "Match my profile", "What is in your picture and its colours decide what comes first: a field under the sky brings fields and skies.", &mut g.matching) {
+            (g.asked, g.placed) = (None, 0);
+        }
+        if sorted && g.matching && !sight.here && sight.like.is_some() {
+            if let Some(part) = sight.model {
+                ui.add(egui::ProgressBar::new(part).desired_width(ui.available_width().min(420.0)).fill(t.accent));
+                note(ui, t, "Downloading the picture model…");
+            } else if Button::primary("Understand what is in my picture (89 MB, once)").size(Size::Sm).show(ui, t).clicked() {
+                asks.push(Ask::Model);
+            }
+        }
+        let scenes = sight.scenes().filter(|_| web && g.matching && g.slot.wide() && g.typed.trim().is_empty());
+        if let Some([a, b]) = &scenes {
+            note(ui, t, &trf("In your picture: {words}", &[("words", &format!("{a}, {b}"))]));
         }
         ui.add_space(6.0);
         if let Some(since) = g.edited {
@@ -2172,29 +2625,31 @@ fn gallery(ui: &mut Ui, t: &Theme, g: &mut Gallery, near: Option<[Rgb; 4]>, colo
                 g.edited = None;
             }
         }
-        let words = Some(g.typed.trim().to_lowercase()).filter(|w| !w.is_empty()).unwrap_or_else(|| "aesthetic".into());
+        let words = Some(g.typed.trim().to_lowercase()).filter(|w| !w.is_empty()).or_else(|| Some(scenes.as_ref()?[0].clone())).unwrap_or_else(|| "aesthetic".into());
+        let also = scenes.as_ref().map(|s| s[1].as_str());
         // (The profile's own colours are known a moment after it opens: they are asked for too.)
-        let wait = g.asked.is_none() && g.matching && near.is_none() && g.since.elapsed() < Duration::from_millis(1500);
+        let wait = web && g.asked.is_none() && g.matching && ((near.is_none() && g.since.elapsed() < Duration::from_millis(1500)) || (sight.looking() && g.since.elapsed() < Duration::from_secs(8)));
         if wait {
             ui.ctx().request_repaint_after(Duration::from_millis(60));
         }
-        if !g.people && !wait && g.edited.is_none() && g.asked != Some((g.moving, words.clone())) {
+        if web && !wait && g.edited.is_none() && g.asked != Some((g.moving, words.clone())) {
             g.asked = Some((g.moving, words.clone()));
             (g.found, g.error, g.page, g.placed) = (Vec::new(), None, 0, 0);
-            g.ask(&words, near, asks);
+            g.ask(&words, also, near, asks);
         }
         if g.found.is_empty() {
             match &g.error {
                 _ if wait || g.waiting > 0 => note(ui, t, "Searching…"),
                 Some(e) => drop(ui.label(RichText::new(tr(e)).size(12.5).color(t.danger))),
+                None if g.channel.is_some() => note(ui, t, "No pictures in its last messages."),
                 None if g.people => note(ui, t, "Nobody known yet. Press a server, or open one."),
                 None => note(ui, t, "Nothing found. Try another word."),
             }
             return;
         }
-        let ready = g.waiting == 0 && g.place(ui.ctx(), colours, near);
+        let ready = g.waiting == 0 && g.place(ui.ctx(), colours, near, sight);
         if !ready && g.placed == 0 {
-            note(ui, t, "Looking at the colours…");
+            note(ui, t, "Looking at the pictures…");
             return;
         }
         let wide = g.slot.wide();
@@ -2230,11 +2685,17 @@ fn gallery(ui: &mut Ui, t: &Theme, g: &mut Gallery, near: Option<[Rgb; 4]>, colo
                 }
             });
             // (GIF searches run out of what to add to the word.)
-            if !g.people && (!g.moving || g.page < 2) {
+            let more = if web { !g.moving || g.page < 2 } else { g.channel.is_some() && g.before.is_some() };
+            if more {
                 ui.add_space(8.0);
                 if Button::secondary(if ready { "More" } else { "Searching…" }).size(Size::Sm).enabled(ready).show(ui, t).clicked() {
-                    g.page += 1;
-                    g.ask(&words, near, asks);
+                    if let Some(channel) = g.channel {
+                        g.waiting = 1;
+                        asks.push(Ask::Channel(channel, g.before));
+                    } else {
+                        g.page += 1;
+                        g.ask(&words, also, near, asks);
+                    }
                 }
             }
         });
@@ -2407,7 +2868,7 @@ fn games_page(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &mut
                 short(ui, &mut g.about, "Rank, level… (optional)", 120, 200.0);
                 short(ui, &mut g.url, "Link (optional)", 400, 200.0);
             });
-            picture_field(ui, t, desk, bio, Slot::Game(i), "Picture", asks);
+            picture_field(ui, t, desk, bio, &Sight::none(), Slot::Game(i), "Picture", asks);
         });
     }
     if let Some((i, a)) = act {
@@ -2472,7 +2933,7 @@ fn links_page(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &mut
                 act = tools(ui, t, i, len).map(|a| (i, a)).or(act.take());
             });
             short(ui, &mut w.about, "A short line (optional)", 120, 430.0);
-            picture_field(ui, t, desk, bio, Slot::Work(i), "Picture", asks);
+            picture_field(ui, t, desk, bio, &Sight::none(), Slot::Work(i), "Picture", asks);
         });
     }
     if let Some((i, a)) = act {
@@ -2536,6 +2997,26 @@ mod tests {
     }
 
     #[test]
+    fn a_channels_pictures_are_those_sent_in_it() {
+        let sent = |name: &str, w: u32| serde_json::json!({ "url": format!("https://cdn.discordapp.com/attachments/1/2/{name}?ex=1&hm=2&"), "proxy_url": format!("https://media.discordapp.net/attachments/1/2/{name}?ex=1&hm=2&"), "width": w, "height": 500 });
+        let page = serde_json::json!([{ "id": "30", "attachments": [sent("a.png", 1000), sent("b.zip", 0)] }, { "id": "20", "attachments": [] }, { "id": "10", "attachments": [sent("c.gif", 500), { "url": "https://elsewhere.example/x.png", "proxy_url": "", "width": 5, "height": 5 }] }]);
+        let (found, oldest) = pictures_in(&page);
+        assert_eq!(oldest, Some(Sku(10)));
+        assert_eq!(found.iter().map(|f| f.thumb.as_str()).collect::<Vec<_>>(), ["https://media.discordapp.net/attachments/1/2/a.png?ex=1&hm=2&width=480&height=240", "https://media.discordapp.net/attachments/1/2/c.gif?ex=1&hm=2&"]);
+        assert!(is_for_pictures("🖼・matching-PFPs") && is_for_pictures("افتارات-انمي") && !is_for_pictures("general"));
+    }
+
+    #[test]
+    fn boxes_say_what_they_are_of() {
+        let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        assert_eq!((days_until("2027-01-31", day("2027-01-01")), days_until("2027-01-01", day("2027-01-01")), days_until("2026-12-30", day("2027-01-01"))), ("in 30 days".into(), "Today!".into(), "2 days ago".into()));
+        assert!(days_until("soon", day("2027-01-01")).contains("2027-01-31"));
+        let rank = |title: &str, text: &str| rank_of(&Bit { title: title.into(), text: text.into(), ..Bit::default() }).0;
+        assert_eq!((rank("VALORANT", "Immortal 2"), rank("Rocket League", "Grand Champion 1"), rank("League of Legends", "Grandmaster"), rank("Any", "Plastic")), (7, 6, 8, 0));
+        assert!(wave_of("a", 40).iter().all(|h| (0.16..=1.0).contains(h)) && wave_of("a", 40) == wave_of("a", 40) && wave_of("a", 40) != wave_of("b", 40));
+    }
+
+    #[test]
     fn a_city_keeps_its_summer_time() {
         let utc = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
         let is = |place: &str, at: &str| time_in(place, utc(at)).unwrap().format("%m-%d %H:%M").to_string();
@@ -2552,7 +3033,7 @@ mod tests {
         assert_eq!(gif_words("kaneki", true, 0), ["kaneki aesthetic", "kaneki"]);
         assert_eq!(gif_words("kaneki", false, 1), ["kaneki anime pfp", "kaneki icon"]);
         let mut desk = Desk { gallery: Some(Gallery::new(Slot::Background, true, false, String::new())), ..Desk::default() };
-        desk.gallery.as_mut().unwrap().ask("rain", None, &mut Vec::new());
+        desk.gallery.as_mut().unwrap().ask("rain", None, None, &mut Vec::new());
         let gif = |i: usize, w: f32, h: f32| Gif { src: format!("https://g/{i}.mp4"), width: w, height: h, ..Gif::default() };
         let list: Vec<Gif> = (0..8).map(|i| gif(i, 498.0, 280.0)).chain((8..12).map(|i| gif(i, 200.0, 400.0))).collect();
         for q in ["rain aesthetic", "rain", "something else"] {
@@ -2561,12 +3042,20 @@ mod tests {
         let g = desk.gallery.as_mut().unwrap();
         assert_eq!((g.found.len(), g.waiting), (8, 0), "the wide ones, each once");
         g.matching = false;
-        assert!(g.place(&egui::Context::default(), &mut HashMap::new(), None) && g.placed == 8);
+        assert!(g.place(&egui::Context::default(), &mut HashMap::new(), None, &Sight::none()) && g.placed == 8);
         // Matched to the profile: the ones nearest to its colours come first.
         let (blue, red) = ([[20, 40, 160]; 4], [[170, 20, 20]; 4]);
         let mut colours: HashMap<String, [Rgb; 4]> = g.found.iter().enumerate().map(|(i, f)| (f.thumb.clone(), if i % 2 == 0 { red } else { blue })).collect();
         (g.matching, g.placed) = (true, 0);
-        assert!(g.place(&egui::Context::default(), &mut colours, Some(blue)));
+        assert!(g.place(&egui::Context::default(), &mut colours, Some(blue), &Sight::none()));
+        // What is in them counts too: the one like the picture of yours is before others as blue.
+        let mut senses: HashMap<String, Option<Gist>> = g.found.iter().map(|f| (f.thumb.clone(), Some(vec![0.0, 1.0].into()))).collect();
+        let like = g.found.iter().filter(|f| colours[&f.thumb] == blue).last().unwrap().thumb.clone();
+        senses.insert(like.clone(), Some(vec![1.0, 0.0].into()));
+        senses.insert("mine".into(), Some(vec![1.0, 0.0].into()));
+        g.placed = 0;
+        assert!(g.place(&egui::Context::default(), &mut colours, Some(blue), &Sight { senses: Some(&senses), here: true, model: None, like: Some("mine".into()) }));
+        assert_eq!(g.found[0].thumb, like);
         assert!(g.found[..4].iter().all(|f| colours[&f.thumb] == blue) && g.found[4..].iter().all(|f| colours[&f.thumb] == red));
     }
 

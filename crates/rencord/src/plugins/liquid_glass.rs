@@ -684,6 +684,7 @@ pub enum CardPart {
     About,
     Nitro,
     Clock,
+    Bits,
     Song,
     Socials,
     Edit,
@@ -753,6 +754,34 @@ pub struct ClockLook {
     pub place: String,
 }
 
+/// What a small box on the bio is of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BitKind {
+    #[default]
+    Rank,
+    Note,
+    Countdown,
+    Playing,
+    Friends,
+    Servers,
+    Since,
+}
+
+/// A small box beside the clocks: a rank in a game, a note, days until something…
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bit {
+    pub kind: BitKind,
+    /// The game, the note's heading, or what is counted down to.
+    pub title: String,
+    /// The rank, the note, or the day (2027-01-31).
+    pub text: String,
+    /// An emoji or a picture's link.
+    pub picture: String,
+    /// How far within the rank (percent).
+    pub points: f32,
+}
+
 /// What moves over the bio's background.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BioEffect {
@@ -800,6 +829,8 @@ pub struct Bio {
     pub clocks: Vec<ClockLook>,
     pub clock_24: bool,
     pub clock_date: bool,
+    /// What stands beside the clocks.
+    pub bits: Vec<Bit>,
     pub layout: BioLayout,
     pub effect: BioEffect,
     /// The name's font and effect, by Discord's numbers for them.
@@ -829,6 +860,7 @@ impl Bio {
     pub const ROUND: f32 = 40.0;
     pub const NEAR: f32 = 400.0;
     pub const CLOCKS: usize = 4;
+    pub const BITS: usize = 8;
     /// With every amount within its limits (a look can be edited by hand).
     fn checked(mut self) -> Self {
         let within = |v: &mut f32, least: f32, most: f32, or: f32| *v = if v.is_finite() { v.clamp(least, most) } else { or };
@@ -842,6 +874,10 @@ impl Bio {
         }
         self.card = self.card.checked();
         self.clocks.truncate(Self::CLOCKS);
+        self.bits.truncate(Self::BITS);
+        for bit in &mut self.bits {
+            within(&mut bit.points, 0.0, 100.0, 0.0);
+        }
         self
     }
     pub fn shows(&self, s: Section) -> bool {
@@ -875,6 +911,7 @@ impl Default for Bio {
             clocks: vec![ClockLook::default()],
             clock_24: false,
             clock_date: true,
+            bits: Vec::new(),
             layout: BioLayout::Side,
             effect: BioEffect::None,
             font: 11,

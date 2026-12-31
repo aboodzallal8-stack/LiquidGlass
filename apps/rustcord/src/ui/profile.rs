@@ -29,7 +29,7 @@ enum AccountRow {
     Orbs,
     Switch,
     CopyId,
-    /// One of [`STATUSES`], or Quiet Mode after them.
+    /// One of [`STATUSES`], then Streaming, then Quiet Mode.
     Set(u8),
 }
 
@@ -2481,8 +2481,9 @@ impl RustCord {
                 super::glass::countdown(ui, t, &next, self.theme_raw(user.id, guild).map_or(t.accent, |c| c.1));
             }
             // The Profile Builder's clock, song and services.
-            if let Some(b) = builder.as_ref().filter(|_| edit.is_none()) {
-                super::glass::bio::on_card(ui, b, &self.audio);
+            // (On your account's card they are under the statuses, which are not to be scrolled for.)
+            if let Some(b) = builder.as_ref().filter(|_| edit.is_none() && kind != CardKind::Account) {
+                super::glass::bio::on_card(ui, b, &self.store, &self.audio);
             }
             };
             // Like Discord: a popout taller than the window (20 px to spare)
@@ -3324,6 +3325,13 @@ impl RustCord {
             if super::glass::active() && card.shows(CardPart::Presence) {
                 self.status_strip(ui, card.width - 32.0, status, &mut seen);
             }
+            if let Some(b) = super::glass::own_bio() {
+                ui.scope(|ui| {
+                    ui.set_max_width(card.width - 32.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    super::glass::bio::on_card(ui, &b, &self.store, &self.audio);
+                });
+            }
             for group in all {
                 let rows: Vec<AccountRow> = group.iter().copied().filter(|r| there(*r)).collect();
                 if rows.is_empty() {
@@ -3381,13 +3389,47 @@ impl RustCord {
         seen
     }
 
+    /// Whether everybody sees you as streaming (the CustomRPC plugin's doing).
+    fn shown_streaming(&self) -> bool {
+        use rencord::plugins::custom_rpc as rpc;
+        self.rencord.enabled(rpc::ID).is_some_and(|e| e.settings.text(rpc::TYPE) == "streaming")
+    }
+
+    /// The purple status everybody sees, with your Twitch behind it; or no longer.
+    fn toggle_streaming(&mut self) {
+        use rencord::plugins::custom_rpc as rpc;
+        use rencord::SettingValue::Text;
+        let Some(i) = self.rencord.entries().iter().position(|e| e.meta.id == rpc::ID) else { return };
+        if self.shown_streaming() {
+            self.rencord.set_enabled(i, false);
+        } else {
+            let settings = &self.rencord.entries()[i].settings;
+            let (link, name) = (settings.text(rpc::STREAM_LINK), settings.text(rpc::APP_NAME));
+            if link.trim().is_empty() {
+                // (Discord shows it only with a channel's link.)
+                let mine = self.store.me_id().and_then(|me| self.profile_for(me, None)).and_then(|p| p.connected_accounts.iter().find(|a| a.kind == "twitch")).map(|a| a.name.clone());
+                let Some(mine) = mine else {
+                    return self.toast(crate::i18n::tr("Connect your Twitch to Discord first (Edit Profile → Add Connection), or put your channel's link in the CustomRPC plugin."), true);
+                };
+                self.rencord.set_setting(i, rpc::STREAM_LINK, Text(format!("https://twitch.tv/{mine}")));
+            }
+            if name.trim().is_empty() {
+                self.rencord.set_setting(i, rpc::APP_NAME, Text("Twitch".into()));
+            }
+            self.rencord.set_setting(i, rpc::TYPE, Text("streaming".into()));
+            self.rencord.set_enabled(i, true);
+        }
+        self.custom_rpc_refresh();
+    }
+
     /// All your statuses side by side, and Quiet Mode: the one you have glows.
     fn status_strip(&self, ui: &mut Ui, w: f32, status: &str, seen: &mut Vec<RowSeen>) {
         let t = &self.theme;
         let (all, _) = ui.allocate_exact_size(vec2(w, 62.0), Sense::hover());
         ui.painter().rect_filled(all, 12.0, overlay(0.12));
         let line = Rect::from_min_size(all.min + vec2(6.0, 5.0), vec2(w - 12.0, 34.0));
-        let one = line.width() / 5.0;
+        let one = line.width() / 6.0;
+        let streaming = self.shown_streaming();
         let now = STATUSES.iter().position(|s| *s == status).unwrap_or(0);
         let color = super::status_color(if status == "invisible" { "offline" } else { status });
         // The pane under it slides to the next one picked.
@@ -3396,11 +3438,12 @@ impl RustCord {
         ui.painter().rect(pane, 10.0, color.gamma_multiply(0.22), Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
         let quiet = self.prefs.quiet.now();
         let mut says = status_label(status);
-        for i in 0..5_u8 {
+        const PURPLE: Color32 = Color32::from_rgb(0x59, 0x36, 0x95);
+        for i in 0..6_u8 {
             let r = Rect::from_min_size(line.min + vec2(one * f32::from(i), 0.0), vec2(one, line.height()));
             let resp = ui.interact(r, ui.id().with(("status_set", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let over = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), 0.12);
-            let label = STATUSES.get(usize::from(i)).map_or("Quiet Mode", |s| status_label(s));
+            let label = STATUSES.get(usize::from(i)).map_or(if i == 4 { "Streaming" } else { "Quiet Mode" }, |s| status_label(s));
             super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr(label));
             if resp.hovered() {
                 says = label;
@@ -3414,6 +3457,16 @@ impl RustCord {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
                     }
                     paint_status_dot(ui, r.center(), 7.0 + 1.5 * over, if *s == "invisible" { "offline" } else { s }, Color32::from_rgb(28, 28, 34));
+                }
+                None if i == 4 => {
+                    let p = ui.painter();
+                    if streaming {
+                        p.rect(r.shrink2(vec2(2.0, 0.0)), 10.0, PURPLE.gamma_multiply(0.4), Stroke::new(1.0_f32, Color32::from_rgb(0x91, 0x46, 0xff)));
+                    }
+                    p.circle_filled(r.center(), 9.5 + 1.5 * over, Color32::from_rgb(28, 28, 34));
+                    p.circle_filled(r.center(), 7.0 + 1.5 * over, Color32::from_rgb(0x91, 0x46, 0xff));
+                    let c = r.center();
+                    p.add(egui::Shape::convex_polygon(vec![c + vec2(-2.2, -3.4), c + vec2(3.6, 0.0), c + vec2(-2.2, 3.4)], Color32::from_rgb(28, 28, 34), Stroke::NONE));
                 }
                 None => super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(16.0 + 2.0 * over)), icon::BELL_SLASH, if quiet { t.accent } else { t.interactive_normal }),
             }
@@ -3459,7 +3512,7 @@ impl RustCord {
         let mut set_status: Option<String> = None;
         let quiet = self.prefs.quiet.now();
         let mut toggle_quiet = false;
-        let mut strip_status = None;
+        let (mut strip_status, mut toggle_streaming) = (None, false);
         let mut copy_id = false;
         let mut switch_pick = None;
         let accounts = super::switch_accounts::listed_accounts(self);
@@ -3508,6 +3561,7 @@ impl RustCord {
                                 AccountRow::CopyId => copy_id |= r.clicked,
                                 AccountRow::Set(i) if r.clicked => match STATUSES.get(usize::from(i)) {
                                     Some(s) => strip_status = Some(*s),
+                                    None if i == 4 => toggle_streaming = true,
                                     None => toggle_quiet = true,
                                 },
                                 AccountRow::Presence | AccountRow::Orbs | AccountRow::Switch | AccountRow::Set(_) => {}
@@ -3651,6 +3705,9 @@ impl RustCord {
         // (The card stays: the pane is seen sliding there.)
         if let Some(s) = strip_status.filter(|s| *s != current) {
             self.set_status(s, custom_now.clone());
+        }
+        if toggle_streaming {
+            self.toggle_streaming();
         }
         // Clicks inside the menu or its flyout don't close it.
         let clicked_outside = ctx.input(|i| {
