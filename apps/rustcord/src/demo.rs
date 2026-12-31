@@ -1565,6 +1565,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchBytes(url) if url.starts_with("https://cdn.discordapp.com/soundboard-sounds/") => {
                 em.emit(Event::Bytes { url, result: Ok(Arc::from(silent_sound())) });
             }
+            Command::ReadSound { url, bytes } => crate::backend::read_sound(url, bytes, em.clone()),
             // (Clips of songs aren't Discord's.)
             Command::FetchBytes(url) if url.starts_with("https://audio.itunes.apple.com/") => {
                 let (client, em) = (client.clone(), em.clone());

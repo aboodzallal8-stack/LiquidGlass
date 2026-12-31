@@ -2454,18 +2454,19 @@ impl RustCord {
                     self.audio.remember(url.clone(), bytes.clone());
                     if self.audio.waiting_for.as_deref() == Some(url.as_str()) {
                         if let Err(e) = self.audio.start(&url, bytes) {
-                            self.toast(e, true);
-                            self.bio_song_gone(&url);
+                            self.audio_refused(&url, e);
                         }
                     }
                 }
                 Err(e) => {
                     self.audio.waiting_for = None;
-                    // (Gone from there, not only out of reach.)
-                    if e.contains("status") {
-                        self.bio_song_gone(&url);
+                    // (Gone from there, not only out of reach; or here, and nothing reads it.)
+                    let here = self.audio.cache.remove(&url).is_some();
+                    let other = (here || e.contains("status")) && self.bio_song_gone(&url);
+                    // (Another clip is on its way then.)
+                    if !other {
+                        self.toast(if here { e } else { crate::i18n::trf("Couldn't download the file: {e}", &[("e", &e)]) }, true);
                     }
-                    self.toast(crate::i18n::trf("Couldn't download the file: {e}", &[("e", &e)]), true);
                 }
             },
             Event::Pins { channel, before, result } => {

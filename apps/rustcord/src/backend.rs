@@ -70,6 +70,9 @@ pub enum Command {
     OpenDm(Id),
     /// Download a file (audio attachments).
     FetchBytes(String),
+    /// A sound file RustCord can't read itself, for the system's own decoder:
+    /// comes back as [`Event::Bytes`], playable.
+    ReadSound { url: String, bytes: std::sync::Arc<[u8]> },
     /// Change status / custom status live (op 3) and save it to the account.
     /// `emoji`: the custom status's emoji as presence carries it
     /// (`presence::status_emoji`).
@@ -2401,6 +2404,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 });
             }
+            Command::ReadSound { url, bytes } => read_sound(url, bytes, em.clone()),
             Command::FetchBytes(url) => {
                 let (client, em) = (http.plain_client().clone(), em.clone());
                 tokio::spawn(async move {
@@ -2765,6 +2769,18 @@ const WALLPAPER_MAX_SIZE: (u32, u32) = (2560, 1600);
 /// the theme's site again; only the newest one is kept.
 /// A Spotify player page is at most this big (a playlist's is ~90 KB).
 const SPOTIFY_PAGE_MAX: usize = 1024 * 1024;
+
+/// See [`Command::ReadSound`].
+pub fn read_sound(url: String, bytes: std::sync::Arc<[u8]>, em: Emitter) {
+    use crate::audio::rescue;
+    let _ = std::thread::Builder::new().name("rustcord-read-sound".into()).spawn(move || {
+        let result = rescue::by_system(&bytes).map_err(|e| {
+            log::warn!("audio: {} of {} bytes can't be played: {e}", rescue::kind(&bytes), bytes.len());
+            crate::i18n::trf("This file can't be played here: it is {kind}.", &[("kind", &rescue::kind(&bytes))])
+        });
+        em.emit(Event::Bytes { url, result });
+    });
+}
 
 /// Fetch a Spotify player page and read its facts (`ui::spotify_card`).
 pub fn spawn_spotify_page(client: reqwest::Client, src: String, em: Emitter) {

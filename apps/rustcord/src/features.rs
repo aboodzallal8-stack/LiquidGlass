@@ -1885,7 +1885,19 @@ impl RustCord {
         match self.audio.toggle(url) {
             Ok(Some(download)) => self.backend.send(Command::FetchBytes(download)),
             Ok(None) => {}
-            Err(e) => self.toast(e, true),
+            Err(e) => self.audio_refused(url, e),
+        }
+    }
+
+    /// A file that is here can't be read (or nothing can be heard at all): the
+    /// system's own decoder tries, once.
+    pub fn audio_refused(&mut self, url: &str, error: String) {
+        match self.audio.cache.get(url).cloned().filter(|b| !b.starts_with(b"RIFF") && error != crate::i18n::tr("No audio output device")) {
+            Some(bytes) => {
+                self.audio.waiting_for = Some(url.to_owned());
+                self.backend.send(Command::ReadSound { url: url.to_owned(), bytes });
+            }
+            None => self.toast(crate::i18n::trf("Can't play this file: {e}", &[("e", &error)]), true),
         }
     }
 

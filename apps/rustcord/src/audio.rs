@@ -2,6 +2,7 @@
 //! sounds: the call cues (mute, deafen, join, leave…) and the message sound.
 
 mod output;
+pub mod rescue;
 
 use std::sync::Mutex;
 use rodio::source::SeekError;
@@ -64,7 +65,7 @@ fn decode(bytes: Arc<[u8]>) -> Result<Decoder<Cursor<Arc<[u8]>>>, String> {
 fn open(bytes: Arc<[u8]>) -> Result<Box<dyn Source + Send>, String> {
     match voice::OggOpus::new(&bytes) {
         Some(stream) => Ok(Box::new(OpusSource::new(stream))),
-        None => decode(bytes).map(|d| Box::new(d) as Box<dyn Source + Send>),
+        None => decode(bytes.clone()).or_else(|e| rescue::bare_aac(&bytes).ok_or(e).and_then(|aac| decode(aac.into()))).map(|d| Box::new(d) as Box<dyn Source + Send>),
     }
 }
 
@@ -524,7 +525,7 @@ impl AudioPlayer {
 
         let output = self.open_output().ok_or_else(|| crate::i18n::tr("No audio output device"))?;
 
-        let source = open(bytes).map_err(|e| crate::i18n::trf("Can't play this file: {e}", &[("e", &e)]))?;
+        let source = open(bytes)?;
         let duration = source.total_duration();
 
         let sink = Sink::connect_new(&output);

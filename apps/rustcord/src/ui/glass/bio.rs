@@ -1505,6 +1505,10 @@ pub(super) fn plays_here(url: &str) -> bool {
     SONGS.contains(&ending(url).as_str()) && (url.starts_with("https://") || url.starts_with(SCHEME))
 }
 
+pub(super) fn is_picture(url: &str) -> bool {
+    PICTURES.contains(&ending(url).as_str()) && ending(url) != "mp4"
+}
+
 /// What plays when the song is pressed: the song itself, or a clip of it where
 /// only a page of it is known.
 fn playable(bio: &Bio) -> &str {
@@ -2087,12 +2091,12 @@ impl RustCord {
     }
 
     /// The song isn't at `url` any more, or can't be played: another clip of it
-    /// is looked for, and plays.
-    pub(crate) fn bio_song_gone(&mut self, url: &str) {
+    /// is looked for, and plays. False where there is none to look for.
+    pub(crate) fn bio_song_gone(&mut self, url: &str) -> bool {
         let (bio, desk) = (&mut self.glass.look.bio, &mut self.glass.bio);
         let found = url == bio.clip || [".apple.com/", ".dzcdn.net/"].iter().any(|h| url.contains(h));
         if url != playable(bio) || !found || bio.song.trim().is_empty() {
-            return;
+            return false;
         }
         if url == bio.music.trim() {
             bio.music.clear();
@@ -2102,6 +2106,7 @@ impl RustCord {
         desk.dead.insert(url.to_owned());
         (desk.play_next, desk.clip_asked) = (true, None);
         self.glass.touched();
+        true
     }
 
     /// The words that were looked for. True if `tag` is theirs.
@@ -2474,7 +2479,7 @@ impl RustCord {
         let Some(like) = like_url(&self.glass.look.bio, Some(g.slot), self.store.me.as_ref()) else { return };
         let all: Vec<String> = std::iter::once(like).chain(g.found[g.placed..].iter().take(LOOKED).map(|f| f.thumb.clone())).collect();
         let desk = &mut self.glass.bio;
-        let new: Vec<Job> = all.into_iter().filter(|u| desk.looked.insert(u.clone())).map(Job::Thumb).collect();
+        let new: Vec<Job> = all.into_iter().filter(|u| desk.looked.insert(u.clone())).map(|url| Job::Thumb { url, full: String::new() }).collect();
         if !new.is_empty() {
             self.studio_send(new);
         }

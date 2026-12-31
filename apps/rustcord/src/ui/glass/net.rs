@@ -25,7 +25,8 @@ pub enum Job {
     /// A service's answer. `tag` says which question it is to.
     Ask { tag: String, url: String, body: Body },
     /// A picture as a card shows it, and its two main colours.
-    Thumb(String),
+    /// (Its full size too, for where the small one isn't given.)
+    Thumb { url: String, full: String },
     /// A picture as it is, to use.
     Whole(String),
     /// The picture behind a link: it itself, or the one its page shows for itself.
@@ -402,11 +403,15 @@ pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
     tokio::spawn(async move {
         let answer = match job {
             Job::Ask { tag, url, body } => Answer::Asked { result: ask(&client, &url, body).await, tag },
-            Job::Thumb(url) => {
-                let result = match picture(&client, &url, 12).await {
+            Job::Thumb { url, full } => {
+                let small = async |url: &str, secs: u64| match picture(&client, url, secs).await {
                     Ok(bytes) => tokio::task::spawn_blocking(move || thumb(&bytes)).await.unwrap_or_else(|e| Err(e.to_string())),
                     Err(e) => Err(e),
                 };
+                let mut result = small(&url, 12).await;
+                if result.is_err() && full != url && !full.is_empty() {
+                    result = small(&full, 30).await;
+                }
                 let rgb = result.as_ref().ok().and_then(|t| image::RgbImage::from_raw(t.pixels.size[0] as u32, t.pixels.size[1] as u32, t.pixels.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect()));
                 em.emit(Event::Glass(Box::new(Answer::Thumb { url: url.clone(), result })));
                 let Some(rgb) = rgb else { return };

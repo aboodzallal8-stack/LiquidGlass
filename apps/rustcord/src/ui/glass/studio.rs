@@ -174,6 +174,8 @@ pub struct Studio {
     /// The one that is asked now, and how many more this time.
     reading: Option<usize>,
     left: usize,
+    /// How long the list was when more was last asked for.
+    had: usize,
     /// What is looked for in them, and what that is among pictures.
     sought: Option<(String, Option<Gist>)>,
 }
@@ -195,13 +197,15 @@ const ROOMS: usize = 6;
 
 const KEEP_ANSWERS: Duration = Duration::from_secs(600);
 /// Pictures kept in memory: a few pages of results.
-const MOST_PICTURES: usize = 260;
+const MOST_PICTURES: usize = 420;
 /// How often "More pictures" gives more.
-const MOST_PAGES: u8 = 12;
+const MOST_PAGES: u8 = 40;
 /// Pictures of your servers that are looked at for what was typed, and banners
 /// of theirs kept to go with pictures.
 const MOST_SOUGHT: usize = 180;
 const MOST_BANNERS: usize = 60;
+/// Banners kept to go with pictures, in all.
+const MOST_POOL: usize = 120;
 
 /// What a list is of.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -244,9 +248,15 @@ enum Shelf {
     Colour(Rgb),
     /// A thing, not anime: real photos of it (Openverse and Wallhaven).
     Real,
+    /// Drawn faces to wear: these tags of Safebooru's, and a kind of nekos.best's.
+    Drawn(&'static str, &'static str),
 }
 
-const SHELVES: [(&str, Shelf, &str); 16] = [
+const SHELVES: [(&str, Shelf, &str); 20] = [
+    ("Anime boys", Shelf::Drawn("1boy solo portrait", "husbando"), "anime boy"),
+    ("Anime girls", Shelf::Drawn("1girl solo portrait", "waifu"), "anime girl"),
+    ("Anime couples", Shelf::Drawn("1boy 1girl couple", ""), "anime couple"),
+    ("Cat ears", Shelf::Drawn("cat_ears solo portrait", "neko"), "anime cat"),
     ("Trending", Shelf::Ask(Want::Trending), "anime"),
     ("Most loved", Shelf::Ask(Want::Loved), "anime"),
     ("Dark", Shelf::Ask(Want::Genre("Horror")), "dark anime"),
@@ -402,28 +412,44 @@ pub(super) fn safebooru(tags: &str, page: u8) -> Option<String> {
     // The best liked first; never the tags above, even safe-rated.
     let q = format!("{tags} sort:score:desc {}", UNSAFE_TAGS.map(|t| format!("-{t}")).join(" "));
     let pid = page.saturating_sub(1).to_string();
-    let ask = [("page", "dapi"), ("s", "post"), ("q", "index"), ("json", "1"), ("limit", "30"), ("pid", &pid), ("tags", &q)];
+    let ask = [("page", "dapi"), ("s", "post"), ("q", "index"), ("json", "1"), ("limit", "60"), ("pid", &pid), ("tags", &q)];
     reqwest::Url::parse_with_params("https://safebooru.org/index.php", ask).ok().map(Into::into)
 }
 
 /// The pictures in Safebooru's answer: safe-rated, never underage-sexual.
 pub(super) fn from_safebooru(v: &Value) -> Vec<Pic> {
     v.as_array().into_iter().flatten()
-        .filter(|p| p["rating"].as_str().unwrap_or("safe") == "safe")
+        // (It says "general" for what it called "safe".)
+        .filter(|p| matches!(p["rating"].as_str().unwrap_or("safe"), "safe" | "general"))
         .filter(|p| {
             let tags = p["tags"].as_str().unwrap_or_default();
             !tags.split(' ').any(|w| UNSAFE_TAGS.contains(&w))
         })
         .filter_map(|p| {
-            let (dir, img) = (p["directory"].as_str()?, p["image"].as_str()?);
+            // (The directory comes as a number, too.)
+            let (dir, img) = (p["directory"].as_str().map(str::to_owned).or_else(|| p["directory"].as_u64().map(|d| d.to_string()))?, p["image"].as_str()?);
             if dir.is_empty() || img.is_empty() {
                 return None;
             }
             let url = format!("https://safebooru.org/images/{dir}/{img}");
             let page = format!("https://safebooru.org/index.php?page=post&s=view&id={}", p["id"].as_u64().unwrap_or(0));
-            Some(Pic { thumb: url.clone(), full: url, page, credit: "Safebooru".into() })
+            if !super::bio::is_picture(&url) {
+                return None;
+            }
+            // (The drawing itself can be very large: a card has a smaller one, where there is.)
+            let thumb = https(&p["sample_url"]).filter(|_| p["sample"] == true).unwrap_or_else(|| url.clone());
+            Some(Pic { thumb, full: url, page, credit: "Safebooru".into() })
         })
         .collect()
+}
+
+fn from_nekos(v: &Value) -> Vec<Pic> {
+    let of = |p: &Value| {
+        let url = https(&p["url"])?;
+        let by = p["artist_name"].as_str().filter(|a| !a.is_empty()).map_or("nekos.best".to_owned(), |a| format!("{a} · nekos.best"));
+        Some(Pic { thumb: url.clone(), full: url, page: https(&p["source_url"]).unwrap_or_default(), credit: by })
+    };
+    v["results"].as_array().into_iter().flatten().filter_map(of).collect()
 }
 
 pub(super) fn from_wallhaven(v: &Value) -> Vec<Pic> {
@@ -625,6 +651,7 @@ impl Studio {
 
     /// A new list, of what can be asked for again.
     fn begin(&mut self, title: &str, asked: Asked) -> Vec<Job> {
+        self.had = 0;
         self.start(title.to_owned());
         self.asked = asked;
         self.ask()
@@ -659,6 +686,14 @@ impl Studio {
     fn ask_wallhaven(&mut self, jobs: &mut Vec<Job>, what: &str, words: &str, colour: Option<Rgb>) {
         if let Some(url) = wallhaven(words, what != "tall", colour, self.page) {
             self.question(jobs, what, url, Body::None);
+        }
+    }
+
+    /// Drawn faces, another twenty every time.
+    fn ask_nekos(&mut self, jobs: &mut Vec<Job>, kind: &str) {
+        if !kind.is_empty() {
+            // (Always the same address: the page is only for the answers kept.)
+            self.question(jobs, "nekos", format!("https://nekos.best/api/v2/{kind}?amount=20#page={}", self.page), Body::None);
         }
     }
 
@@ -715,6 +750,10 @@ impl Studio {
                     self.ask_anilist(&mut jobs, "anilist", Want::Trending);
                 }
                 self.ask_anilist(&mut jobs, "anilist", Want::Loved);
+                if let Some(url) = safebooru("solo portrait", self.page) {
+                    self.question(&mut jobs, "booru", url, Body::None);
+                }
+                self.ask_nekos(&mut jobs, if self.page % 2 == 1 { "husbando" } else { "waifu" });
                 self.ask_wallhaven(&mut jobs, "tall", "anime", None);
                 self.ask_wallhaven(&mut jobs, "pool", "anime", None);
             }
@@ -729,6 +768,13 @@ impl Studio {
                         self.near = Some(crate::palette::scheme(&[c[0], c[1], c[2], 255], 1, 1));
                         self.ask_anilist(&mut jobs, "anilist", Want::Loved);
                         Some(*c)
+                    }
+                    Shelf::Drawn(tags, kind) => {
+                        if let Some(url) = safebooru(tags, self.page) {
+                            self.question(&mut jobs, "booru", url, Body::None);
+                        }
+                        self.ask_nekos(&mut jobs, kind);
+                        None
                     }
                     // A thing, not anime: real photos of it only.
                     Shelf::Real => {
@@ -829,6 +875,7 @@ impl Studio {
                         "photos" | "wide" => "Openverse",
                         "tall" | "pool" | "walls" => "Wallhaven",
                         "booru" => "Safebooru",
+                        "nekos" => "nekos.best",
                         _ => "AniList",
                     };
                     let e = format!("{who}: {}", tr(&e));
@@ -869,6 +916,10 @@ impl Studio {
                     self.ask_wallhaven(jobs, "pool", "anime", None);
                 }
                 self.pool.extend(new);
+                // (The oldest go: a long list would keep hundreds of them.)
+                while let Some(i) = self.pool.iter().position(|p| !p.full.contains(".discordapp.")).filter(|_| self.pool.len() > MOST_POOL) {
+                    self.pool.remove(i);
+                }
                 Vec::new()
             }
             "tall" => {
@@ -879,6 +930,7 @@ impl Studio {
                 let tags = vec![if self.asked == Asked::Named { self.title.clone() } else { "anime".into() }];
                 from_safebooru(&v).into_iter().map(|p| Set { name: "Safebooru".into(), tags: tags.clone(), avatar: Some(p), ..Set::default() }).collect()
             }
+            "nekos" => from_nekos(&v).into_iter().map(|p| Set { name: "nekos.best".into(), tags: vec!["anime".into()], avatar: Some(p), ..Set::default() }).collect(),
             "walls" => from_wallhaven(&v).into_iter().map(|p| Set { name: "Wallhaven".into(), banner: Some(p), ..Set::default() }).collect(),
             "wide" => from_openverse(&v).into_iter().map(|p| Set { name: p.credit.split(" · ").next().unwrap_or_default().to_owned(), banner: Some(p), ..Set::default() }).collect(),
             "photos" => {
@@ -928,10 +980,28 @@ impl Studio {
         }
     }
 
-    /// A picture that was sent alone gets the banner nearest to it, in colour and
-    /// in what is on it, of those sent in the same servers. Never its own copy.
+    /// Pictures that couldn't be had go, and with them what is only of them.
+    fn weed(&mut self) {
+        let gone = |p: &Pic| matches!(self.pictures.get(&p.thumb), Some(Shown::Gone(_)));
+        if !self.found.iter().any(|s| s.pics().any(gone)) {
+            return;
+        }
+        let mut found = std::mem::take(&mut self.found);
+        for s in &mut found {
+            if s.banner.as_ref().is_some_and(gone) && s.avatar.is_some() {
+                s.options.retain(|o| !gone(o));
+                s.banner = s.options.first().cloned();
+            }
+        }
+        found.retain(|s| !self.main(s).is_some_and(gone));
+        self.found = found;
+    }
+
+    /// A picture that stands alone gets the banner nearest to it, in colour and
+    /// in what is on it: of those sent in the same servers, or found with it.
+    /// Never its own copy.
     fn pair_up(&mut self) {
-        if self.asked != Asked::Servers || self.reading.is_some() || self.left > 0 || !self.waiting.is_empty() || !self.pool.iter().all(|p| self.known(p)) {
+        if self.reading.is_some() || self.left > 0 || !self.waiting.is_empty() || !self.pool.iter().all(|p| self.known(p)) {
             return;
         }
         let mut worn: HashMap<String, usize> = HashMap::new();
@@ -943,11 +1013,13 @@ impl Studio {
             let Some(avatar) = set.avatar.as_ref().filter(|a| set.banner.is_none() && set.options.is_empty() && self.known(a)) else { continue };
             let Some(colours) = self.colours(avatar) else { continue };
             let sense = self.senses.get(&avatar.thumb).and_then(Option::as_ref);
-            let mut near: Vec<(f64, &Pic)> = self.pool.iter().filter_map(|p| {
+            let mut near: Vec<(f64, &Pic)> = self.pool.iter().filter(|p| p.full != avatar.full).filter_map(|p| {
                 // (One of the servers' own rather than a stranger; and not one banner for all.)
                 let less = if p.full.contains(".discordapp.") { 0.0 } else { 0.25 } + 0.2 * worn.get(&p.full).map_or(0.0, |n| *n as f64);
                 Some((crate::palette::apart(colours, self.colours(p)?) + self.unlike(sense, p) + less, p))
             }).collect();
+            // (Found on the web, only one that suits it.)
+            near.retain(|n| self.asked == Asked::Servers || n.0 < 1.6);
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
             let options: Vec<Pic> = near.into_iter().take(12).map(|n| n.1.clone()).collect();
             let Some(first) = options.first().cloned() else { continue };
@@ -1495,8 +1567,15 @@ impl RustCord {
             ui.add_space(8.0);
             if !studio.waiting.is_empty() || studio.reading.is_some() {
                 note(ui, t, "Searching…");
-            } else if studio.page < MOST_PAGES && (studio.asked != Asked::Servers || studio.rooms.iter().any(|r| !r.done)) && Button::primary("More pictures").show(ui, t).clicked() {
-                jobs.extend(studio.more());
+            } else if studio.page < MOST_PAGES && (studio.asked != Asked::Servers || studio.rooms.iter().any(|r| !r.done)) {
+                let more = Button::primary("More pictures").show(ui, t);
+                // (They come by themselves at the end of the list, unless they change its
+                // order or the last time brought none.)
+                let by_itself = ui.is_rect_visible(more.rect) && studio.near.is_none() && studio.sought.is_none() && list.len() > studio.had;
+                if more.clicked() || by_itself {
+                    studio.had = list.len();
+                    jobs.extend(studio.more());
+                }
             }
         }
         if studio.pictures.len() > MOST_PICTURES {
@@ -1509,17 +1588,25 @@ impl RustCord {
         for (url, _) in studio.pictures.iter().filter(|p| matches!(p.1, Shown::Coming)) {
             *coming.entry(site(url)).or_default() += 1;
         }
+        // (Each with its full size, for where the small one isn't given.)
+        let open = studio.open.iter().flat_map(|s| s.pics().chain(&s.options));
+        let full: HashMap<String, String> = list.iter().flat_map(Set::pics).chain(&studio.pool).chain(open).map(|p| (p.thumb.clone(), p.full.clone())).collect();
+        // (What is in sight before the banners that may go with it.)
+        let spare: HashSet<&String> = studio.pool.iter().map(|p| &p.thumb).collect();
+        wanted.sort_by_key(|url| spare.contains(url));
+        drop(spare);
         for url in wanted {
             let count = coming.entry(site(&url)).or_default();
             if *count < 16 && !studio.pictures.contains_key(&url) {
                 studio.pictures.insert(url.clone(), Shown::Coming);
-                jobs.push(Job::Thumb(url));
+                jobs.push(Job::Thumb { full: full.get(&url).cloned().unwrap_or_default(), url });
                 *count += 1;
             }
         }
         studio.rough();
         studio.settle();
         studio.sift();
+        studio.weed();
         studio.pair_up();
         subheading(ui, t, "Your taste");
         let mut personal = shelf::get(|s| s.personal);
@@ -1536,7 +1623,7 @@ impl RustCord {
             shelf::edit(shelf::Shelf::forget);
         }
         ui.add_space(8.0);
-        note(ui, t, "Pictures come from AniList, Wallhaven, Openverse and Pinterest, and stay theirs: each has its source on it. Use what you are allowed to.");
+        note(ui, t, "Pictures come from AniList, Wallhaven, Safebooru, nekos.best, Openverse and Pinterest, and stay theirs: each has its source on it. Use what you are allowed to.");
 
         if discover {
             self.glass.open = false;
@@ -2198,15 +2285,30 @@ mod tests {
     #[test]
     fn safebooru_asks_for_the_best_and_never_shows_unsafe_posts() {
         let url = safebooru("ken kaneki", 1).unwrap();
-        assert!(url.contains("safebooru.org") && url.contains("json=1") && url.contains("limit=30"), "{url}");
+        assert!(url.contains("safebooru.org") && url.contains("json=1") && url.contains("limit=60"), "{url}");
         // Best-scored first, and the underage-sexual tags excluded in the query.
         assert!(url.contains("sort%3Ascore") && url.contains("-loli") && url.contains("-shota"), "{url}");
         assert!(safebooru("   ", 1).is_none());
         let post = |id: u64, rating: &str, tags: &str| json!({ "id": id, "directory": "12/34", "image": format!("{id}.jpg"), "rating": rating, "tags": tags, "score": 50 });
         let v = json!([post(1, "safe", "ken_kaneki solo"), post(2, "safe", "loli solo"), post(3, "questionable", "x"), { "directory": "", "image": "" }]);
         let pics = from_safebooru(&v);
+        let small = from_safebooru(&json!([{ "id": 4, "directory": 103, "image": "4.png", "rating": "general", "tags": "solo", "sample": true, "sample_url": "https://safebooru.org/samples/103/sample_4.jpg" }, { "id": 5, "directory": "103", "image": "5.mp4", "rating": "general", "tags": "solo" }]));
+        assert_eq!(small.iter().map(|p| (p.thumb.as_str(), p.full.as_str())).collect::<Vec<_>>(), [("https://safebooru.org/samples/103/sample_4.jpg", "https://safebooru.org/images/103/4.png")]);
         // Only the safe, clean post, with its picture URL built from directory and name.
         assert_eq!(pics.iter().map(|p| p.full.as_str()).collect::<Vec<_>>(), ["https://safebooru.org/images/12/34/1.jpg"]);
+    }
+
+    #[test]
+    fn a_picture_that_cant_be_had_leaves_and_its_banner_is_replaced() {
+        let pic = |n: &str| Pic { thumb: n.into(), full: n.into(), ..Pic::default() };
+        let set = |a: &str, b: &str, options: &[&str]| Set { avatar: Some(pic(a)), banner: Some(pic(b)), options: options.iter().map(|o| pic(o)).collect(), ..Set::default() };
+        let mut s = Studio { found: vec![set("a", "x", &["x", "y"]), set("x", "y", &[]), set("b", "x", &[])], ..Studio::default() };
+        s.pictures.insert("x".into(), Shown::Gone(String::new()));
+        s.weed();
+        let left: Vec<_> = s.found.iter().map(|f| (f.avatar.as_ref().unwrap().full.as_str(), f.banner.as_ref().map(|b| b.full.as_str()))).collect();
+        assert_eq!(left, [("a", Some("y")), ("b", None)]);
+        let v = json!({ "results": [{ "url": "https://nekos.best/api/v2/neko/a.png", "artist_name": "Ann", "source_url": "https://x.org/1" }, { "url": "http://no" }] });
+        assert_eq!(from_nekos(&v), [Pic { thumb: "https://nekos.best/api/v2/neko/a.png".into(), full: "https://nekos.best/api/v2/neko/a.png".into(), page: "https://x.org/1".into(), credit: "Ann · nekos.best".into() }]);
     }
 
     #[test]
@@ -2215,14 +2317,15 @@ mod tests {
         // Every query carries the page: page=n / page:n, or Safebooru's 0-based pid=n-1.
         let page = |jobs: &[Job], n: u8| !jobs.is_empty() && jobs.iter().all(|j| matches!(j, Job::Ask { tag, .. } if tag.contains(&format!("page={n}")) || tag.contains(&format!("page:{n}")) || tag.contains(&format!("pid={}", n - 1))));
         assert!(page(&s.by_name("Gojo"), 1) && page(&s.more(), 2));
-        assert!(page(&s.begin("Dark", Asked::Shelf(2)), 1));
+        assert!(page(&s.begin("Dark", Asked::Shelf(6)), 1));
+        assert!(page(&s.begin("Anime boys", Asked::Shelf(0)), 1) && page(&s.more(), 2));
     }
 
     #[test]
     fn a_thing_category_brings_real_photos_not_anime() {
-        // "Cars" (index 8) is a thing, not an anime tag: real photos, never AniList.
-        assert_eq!(SHELVES[8].0, "Cars");
-        let jobs = Studio::default().begin("Cars", Asked::Shelf(8));
+        // "Cars" (index 12) is a thing, not an anime tag: real photos, never AniList.
+        assert_eq!(SHELVES[12].0, "Cars");
+        let jobs = Studio::default().begin("Cars", Asked::Shelf(12));
         assert!(jobs.iter().any(|j| matches!(j, Job::Ask { url, .. } if url.contains("api.openverse.org"))), "real photos");
         assert!(jobs.iter().any(|j| matches!(j, Job::Ask { url, .. } if url.contains("wallhaven.cc"))), "wallpapers");
         assert!(jobs.iter().all(|j| !matches!(j, Job::Ask { url, .. } if url.contains("graphql.anilist"))), "no anime");
