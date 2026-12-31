@@ -150,12 +150,15 @@ pub fn thumb(bytes: &[u8]) -> Result<Thumb, String> {
 
 /// What a page says of itself in its `<meta>` called `name`, if that is an address.
 fn meta(page: &str, name: &str) -> Option<String> {
+    said(page, name).filter(|url| url.starts_with("https://"))
+}
+
+fn said(page: &str, name: &str) -> Option<String> {
     let named = [format!("\"{name}\""), format!("'{name}'")];
     let tag = page.split("<meta").skip(1).filter_map(|t| t.split('>').next()).find(|t| named.iter().any(|n| t.contains(n.as_str())))?;
     let after = tag.split_once("content=")?.1;
     let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let url = after[1..].split(quote).next()?.replace("&amp;", "&");
-    url.starts_with("https://").then_some(url)
+    Some(after[1..].split(quote).next()?.replace("&amp;", "&"))
 }
 
 /// The picture a page gives for previews of itself (`og:image`), as chats show it.
@@ -183,14 +186,94 @@ fn https(v: &Value) -> Option<String> {
 }
 
 async fn songs(client: &reqwest::Client, words: &str) -> Result<Vec<Song>, String> {
-    let url = reqwest::Url::parse_with_params("https://itunes.apple.com/search", [("term", words), ("media", "music"), ("limit", "24")]).map_err(|_| "bad search".to_owned())?;
+    if words.starts_with("https://") {
+        return song_behind(client, words).await;
+    }
+    let mut found = apple(client, "search", &[("term", words), ("media", "music"), ("entity", "song"), ("limit", "24")]).await?;
+    // (Its American shop lacks many Arabic songs.)
+    if found.len() < 12 {
+        let more = apple(client, "search", &[("term", words), ("media", "music"), ("entity", "song"), ("limit", "24"), ("country", "SA")]).await.unwrap_or_default();
+        found.extend(more);
+        let mut seen = std::collections::HashSet::new();
+        found.retain(|s| seen.insert((s.title.to_lowercase(), s.artist.to_lowercase())));
+    }
+    Ok(found)
+}
+
+async fn apple(client: &reqwest::Client, what: &str, asked: &[(&str, &str)]) -> Result<Vec<Song>, String> {
+    let url = reqwest::Url::parse_with_params(&format!("https://itunes.apple.com/{what}"), asked).map_err(|_| "bad search".to_owned())?;
     let v: Value = serde_json::from_slice(&read(get(client, url.as_str()), MOST_JSON, |_| {}).await?).map_err(|_| "its answer can't be read".to_owned())?;
-    Ok(v["results"].as_array().into_iter().flatten().filter_map(|r| {
-        let title = r["trackName"].as_str()?.to_owned();
+    Ok(from_apple(&v))
+}
+
+fn from_apple(v: &Value) -> Vec<Song> {
+    let of = |r: &Value| {
         // A bigger cover than the 100px one it gives.
         let art = https(&r["artworkUrl100"]).map(|u| u.replace("100x100bb", "300x300bb")).unwrap_or_default();
-        Some(Song { title, artist: r["artistName"].as_str().unwrap_or_default().to_owned(), art, preview: https(&r["previewUrl"]).unwrap_or_default() })
-    }).collect())
+        Some(Song { title: r["trackName"].as_str()?.to_owned(), artist: r["artistName"].as_str().unwrap_or_default().to_owned(), art, preview: https(&r["previewUrl"]).unwrap_or_default() })
+    };
+    v["results"].as_array().into_iter().flatten().filter_map(of).collect()
+}
+
+/// The song a link leads to first, then those of Apple's that sound like it
+/// (whose clips play here, as a page's song can't).
+async fn song_behind(client: &reqwest::Client, link: &str) -> Result<Vec<Song>, String> {
+    let url = reqwest::Url::parse(link).map_err(|_| "A link starts with https://".to_owned())?;
+    let name = || url.path_segments().and_then(|mut p| p.next_back()).unwrap_or_default().to_owned();
+    if super::bio::plays_here(link) {
+        return Ok(vec![Song { title: name(), artist: String::new(), art: String::new(), preview: link.to_owned() }]);
+    }
+    let host = url.host_str().unwrap_or_default();
+    let is = |of: &str| host == of || host.strip_suffix(of).is_some_and(|h| h.ends_with('.'));
+    if let Some((_, id)) = url.query_pairs().find(|(k, _)| k == "i").filter(|_| is("music.apple.com")) {
+        return apple(client, "lookup", &[("id", &id)]).await;
+    }
+    let told = if is("youtube.com") || is("youtu.be") {
+        Some("https://www.youtube.com/oembed")
+    } else if is("soundcloud.com") {
+        Some("https://soundcloud.com/oembed")
+    } else if is("spotify.com") {
+        Some("https://open.spotify.com/oembed")
+    } else {
+        None
+    };
+    let song = match told {
+        Some(service) => {
+            let ask = reqwest::Url::parse_with_params(service, [("format", "json"), ("url", link)]).map_err(|_| "bad search".to_owned())?;
+            let v: Value = serde_json::from_slice(&read(get(client, ask.as_str()), MOST_JSON, |_| {}).await?).map_err(|_| "its answer can't be read".to_owned())?;
+            let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+            Song { title: text("title"), artist: text("author_name"), art: https(&v["thumbnail_url"]).unwrap_or_default(), preview: link.to_owned() }
+        }
+        None => {
+            let page = read(get(client, link), MOST_JSON, |_| {}).await?;
+            let page = String::from_utf8_lossy(&page);
+            Song { title: said(&page, "og:title").unwrap_or_else(name), artist: String::new(), art: preview(&page).unwrap_or_default(), preview: link.to_owned() }
+        }
+    };
+    let like = plain_title(&song.title);
+    let more = if like.is_empty() { Vec::new() } else { apple(client, "search", &[("term", &like), ("media", "music"), ("entity", "song"), ("limit", "8")]).await.unwrap_or_default() };
+    Ok(std::iter::once(song).chain(more).collect())
+}
+
+/// A video's title without what isn't the song's: "(Official Video)", "[4K]", "| Lyrics".
+fn plain_title(title: &str) -> String {
+    let mut depth = 0;
+    let open: String = title
+        .chars()
+        .filter(|c| match c {
+            '(' | '[' | '{' => {
+                depth += 1;
+                false
+            }
+            ')' | ']' | '}' => {
+                depth = (depth - 1).max(0);
+                false
+            }
+            _ => depth == 0,
+        })
+        .collect();
+    let first = open.split('|').next().unwrap_or_default().replace(" - ", " ");
+    first.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `url` itself if it is a picture, a clip or a song, else what its page shows.
@@ -329,17 +412,19 @@ mod tests {
     }
 
     #[test]
+    fn a_videos_title_becomes_the_songs() {
+        for (title, song) in [("The Weeknd - Blinding Lights (Official Video) [4K]", "The Weeknd Blinding Lights"), ("راشد الماجد | المسافر", "راشد الماجد"), ("Plain) one", "Plain one"), ("(all of it)", "")] {
+            assert_eq!(plain_title(title), song);
+        }
+    }
+
+    #[test]
     fn songs_are_read_from_apple() {
-        // The parser mirrors iTunes Search; `songs()` fetches then calls it.
         let v: Value = serde_json::json!({"results":[
             {"trackName":"Blinding Lights","artistName":"The Weeknd","artworkUrl100":"https://is1.mzstatic.com/a100x100bb.jpg","previewUrl":"https://audio.itunes.apple.com/clip.m4a"},
             {"trackName":"No art","artistName":"X"}
         ]});
-        let out: Vec<Song> = v["results"].as_array().unwrap().iter().filter_map(|r| {
-            let title = r["trackName"].as_str()?.to_owned();
-            let art = https(&r["artworkUrl100"]).map(|u| u.replace("100x100bb", "300x300bb")).unwrap_or_default();
-            Some(Song { title, artist: r["artistName"].as_str().unwrap_or_default().to_owned(), art, preview: https(&r["previewUrl"]).unwrap_or_default() })
-        }).collect();
+        let out = from_apple(&v);
         assert_eq!(out.len(), 2);
         assert!(out[0].art.ends_with("300x300bb.jpg") && out[0].preview.ends_with(".m4a") && out[0].artist == "The Weeknd");
         // No artwork is allowed (the tile shows a note instead); a .m4a preview plays here.

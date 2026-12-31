@@ -675,6 +675,66 @@ pub enum BioLayout {
     Middle,
 }
 
+/// What your small Discord cards (the account card and the popout) can do without.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CardPart {
+    Banner,
+    Status,
+    Chips,
+    About,
+    Nitro,
+    Clock,
+    Song,
+    Socials,
+    Edit,
+    Look,
+    Presence,
+    Badges,
+    Orbs,
+    Switch,
+    CopyId,
+}
+
+/// The shape of those cards, in pixels. As it starts, they are Discord's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Card {
+    pub width: f32,
+    pub banner: f32,
+    pub picture: f32,
+    /// How dark it is over the background (percent).
+    pub dark: f32,
+    /// Everything in the middle, not at the side.
+    pub middle: bool,
+    /// The rows of the account card as one row of icons.
+    pub icons: bool,
+    pub hidden: BTreeSet<CardPart>,
+}
+
+impl Card {
+    pub const WIDTH: [f32; 2] = [260.0, 440.0];
+    pub const BANNER: [f32; 2] = [50.0, 320.0];
+    pub const PICTURE: [f32; 2] = [48.0, 140.0];
+
+    fn checked(mut self) -> Self {
+        let usual = Self::default();
+        for (v, [least, most], or) in [(&mut self.width, Self::WIDTH, usual.width), (&mut self.banner, Self::BANNER, usual.banner), (&mut self.picture, Self::PICTURE, usual.picture), (&mut self.dark, [0.0, 100.0], usual.dark)] {
+            *v = if v.is_finite() { v.clamp(least, most) } else { or };
+        }
+        self
+    }
+
+    pub fn shows(&self, part: CardPart) -> bool {
+        !self.hidden.contains(&part)
+    }
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self { width: 300.0, banner: 105.0, picture: 80.0, dark: 50.0, middle: false, icons: false, hidden: BTreeSet::new() }
+    }
+}
+
 /// What moves over the bio's background.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BioEffect {
@@ -710,6 +770,8 @@ pub struct Bio {
     pub effects: Effects,
     /// Keep this profile in the builder: your Discord cards stay as they are.
     pub apart: bool,
+    /// The shape of your Discord cards.
+    pub card: Card,
     /// Discord's badges beside the name, by their ids.
     pub badges: BTreeSet<String>,
     /// Where you are, as you like to say it.
@@ -756,6 +818,7 @@ impl Bio {
             within(&mut at[1], 0.0, 100.0, 50.0);
             within(&mut at[2], 100.0, Self::NEAR, 100.0);
         }
+        self.card = self.card.checked();
         self
     }
     pub fn shows(&self, s: Section) -> bool {
@@ -781,6 +844,7 @@ impl Default for Bio {
             accent2: [14, 14, 18],
             effects: Effects::default(),
             apart: false,
+            card: Card::default(),
             badges: BTreeSet::new(),
             place: String::new(),
             discord: true,
@@ -1758,6 +1822,13 @@ mod tests {
             assert_eq!(Look::from_json(&look.to_json()), look, "{name}");
             assert_eq!(Look::from_text(&format!("try `{}` it's great", look.to_text())), Some(look), "{name}");
         }
+    }
+
+    #[test]
+    fn a_card_keeps_a_shape_that_can_be_used() {
+        let card = Look::from_json(r#"{"bio":{"card":{"width":9000,"banner":-4,"picture":1e30,"icons":true,"hidden":["Nitro"]}}}"#).bio.card;
+        assert_eq!((card.width, card.banner, card.picture, card.dark), (Card::WIDTH[1], Card::BANNER[0], Card::PICTURE[1], 50.0));
+        assert!(card.icons && !card.shows(CardPart::Nitro) && card.shows(CardPart::Edit));
     }
 
     #[test]

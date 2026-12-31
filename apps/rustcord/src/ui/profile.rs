@@ -14,9 +14,30 @@ use crate::style::{bold, bold_font, icon, icon_font, overlay, rgb, POPOUT_SHADOW
 use discord::model::{channel_kind, Id, Message, User};
 use discord::settings_proto::CustomStatus;
 use eframe::egui::{
-    self, epaint::Shadow, pos2, vec2, Align2, Button, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText,
-    Rounding, Sense, Stroke, TextEdit, Ui,
+    self, epaint::Shadow, pos2, vec2, Align2, Button, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, RichText,
+    Rounding, Sense, Stroke, TextEdit, Ui, Vec2,
 };
+use rencord::plugins::liquid_glass::{Card, CardPart};
+
+/// A row of your account card.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccountRow {
+    Edit,
+    Look,
+    Presence,
+    Badges,
+    Orbs,
+    Switch,
+    CopyId,
+}
+
+/// One of them as it was drawn: where its flyout goes, and what the pointer did.
+struct RowSeen {
+    row: AccountRow,
+    at: Pos2,
+    hovered: bool,
+    clicked: bool,
+}
 
 /// Popouts and the account card (a profile theme adds its 2 px border on
 /// each side; the DM panel's card is 304 with 2 px padding).
@@ -858,12 +879,17 @@ impl RustCord {
         (Some(user) == self.store.me_id()).then(super::glass::own_bio).flatten()
     }
 
+    /// The shape of this person's small cards: Discord's, or the one you made for yours.
+    fn card_shape(&self, user: Id) -> Card {
+        self.own_bio(user).map(|b| b.card).unwrap_or_default()
+    }
+
     /// The card as LiquidGlass draws it, where it does.
     fn glass_card(&self, ctx: &egui::Context, rect: Rect, user: Id, guild: Option<Id>, rounding: Option<Rounding>) -> Option<egui::Shape> {
         let look = self.glass_profile(user);
         let rounding = rounding.unwrap_or(Rounding::same(look.as_ref().map_or(8.0, |l| l.corner)));
-        let shade = if self.card_text_theme(user, guild).light { [150, 200].map(Color32::from_white_alpha) } else { [80, 185].map(Color32::from_black_alpha) };
-        let picture = self.own_bio(user).and_then(|bio| super::glass::bio::card_behind(ctx, rect, rounding, &bio, shade));
+        let light = self.card_text_theme(user, guild).light;
+        let picture = self.own_bio(user).and_then(|bio| super::glass::bio::card_behind(ctx, rect, rounding, &bio, light));
         let Some(look) = look else { return picture };
         let colors = self.theme_raw(user, guild).map(|(a, b)| [a, b]);
         Some(super::glass::card(ctx, rect, rounding, &look, colors, self.theme.surface_high, picture))
@@ -1071,6 +1097,7 @@ impl RustCord {
         child.set_clip_rect(Rect::from_min_size(top, vec2(w, LINES)).intersect(ui.clip_rect()));
         self.render_bio(&mut child, &fake, bio, t.text_normal, actions);
         let full = child.min_rect().height();
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("bio_width"), child.min_rect().width()));
         ui.allocate_exact_size(vec2(w, full.min(LINES)), Sense::hover());
         if full <= LINES + 1.0 {
             return false;
@@ -1378,7 +1405,14 @@ impl RustCord {
         // Banner.
         // The full profile (not expandable) is bigger, like Discord's. The
         // small cards' 105 px banner sits inside their padding.
-        let (banner_h, av_size) = if expandable { (BANNER_H + inset, 80.0) } else { (FULL_BANNER_H, 120.0) };
+        let shape = builder.as_ref().filter(|_| matches!(kind, CardKind::Account | CardKind::Popout)).map(|b| b.card.clone());
+        let shows = |part: CardPart| shape.as_ref().is_none_or(|c| c.shows(part));
+        let middle = shape.as_ref().is_some_and(|c| c.middle);
+        let (banner_h, av_size) = match &shape {
+            Some(c) => (c.banner + inset, c.picture),
+            None if expandable => (BANNER_H + inset, 80.0),
+            None => (FULL_BANNER_H, 120.0),
+        };
         let (slot, _) = ui.allocate_exact_size(vec2(w, banner_h), Sense::hover());
         let banner = Rect::from_min_max(slot.min + vec2(inset, inset), pos2(slot.right() - inset, slot.bottom()));
         // Painted strictly inside its slot (a cover-cropped GIF never spills
@@ -1405,7 +1439,7 @@ impl RustCord {
             .unwrap_or(Color32::from_rgb(0x1e, 0x1f, 0x22));
         match self.theme_raw(user.id, guild).filter(|_| glass.is_some()) {
             // (No banner: the builder's background goes on up there.)
-            _ if builder.as_ref().is_some_and(|b| !b.background.trim().is_empty()) => {}
+            _ if !shows(CardPart::Banner) || builder.as_ref().is_some_and(|b| !b.background.trim().is_empty()) => {}
             Some((a, b)) => drop(ui.painter().add(super::glass::banner(banner, top, [a, b].map(|c| c.lerp_to_gamma(Color32::WHITE, 0.14))))),
             None => drop(ui.painter().rect_filled(banner, top, banner_color)),
         }
@@ -1419,7 +1453,7 @@ impl RustCord {
         };
         // (The builder's, until you try on another in the editor.)
         let built = builder.as_ref().filter(|_| edit.as_ref().is_none_or(|e| e.draft.banner.is_none()));
-        if !built.is_some_and(|b| super::glass::bio::media(ui, banner, top, &b.banner, b.banner_at, false)) {
+        if shows(CardPart::Banner) && !built.is_some_and(|b| super::glass::bio::media(ui, banner, top, &b.banner, b.banner_at, false)) {
             if let Some(url) = &banner_url {
                 super::paint_cover(ui, banner, &super::anim(url), top);
             }
@@ -1458,6 +1492,12 @@ impl RustCord {
         // 2 px frame widens the card rather than moving what's in it), the
         // DM panel's 59 px down and 18 px in.
         let av_min = match kind {
+            // (As far over the banner's edge as Discord's, whatever their size.)
+            _ if shape.is_some() => {
+                let x = if middle { (w - av_size) / 2.0 } else { 16.0 };
+                let over = if kind == CardKind::Account { 45.0 } else { 44.0 };
+                slot.min + vec2(x, (banner_h - inset - over * av_size / 80.0).max(10.0))
+            }
             CardKind::Full => slot.min + vec2(32.0, 80.0),
             CardKind::Panel => slot.min + vec2(18.0, 59.0),
             // Your account card (Vesktop, 2026-11-22): 16 px in, 60 px down.
@@ -1514,11 +1554,17 @@ impl RustCord {
         // from its corner; two lines at most). Yours opens the "Set a custom
         // status" dialog (or offers to add one).
         let status = self.custom_status_of(user.id).filter(|(e, t)| e.is_some() || !t.is_empty());
-        if status.is_some() || is_me {
+        let status = status.or_else(|| builder.as_ref().map(|b| b.status.trim()).filter(|s| !s.is_empty()).map(|s| (None, s.to_owned())));
+        // (Beside a picture in the middle there is hardly room to offer one.)
+        if shows(CardPart::Status) && (status.is_some() || (is_me && !middle)) {
             let themed = self.theme_colors(user.id, guild).is_some();
             let inner = slot.min + vec2(inset, inset);
             // Where Discord puts it, and how wide it may get.
             let (left, top, widest) = match kind {
+                _ if shape.is_some() => {
+                    let (right, up) = if kind == CardKind::Account { (14.0, 10.0) } else { (9.0, 7.0) };
+                    (av.right() + right, banner.bottom() - up, (slot.right() - 16.0 - av.right() - right).max(60.0))
+                }
                 CardKind::Popout => (inner.x + 105.0, inner.y + BANNER_H - 7.0, 181.0),
                 CardKind::Panel => (inner.x + 109.0, inner.y + BANNER_H - 7.0, 181.0),
                 CardKind::Full => (slot.left() + 172.0, slot.top() + FULL_BANNER_H - 8.0, w - 172.0 - 16.0),
@@ -1609,7 +1655,8 @@ impl RustCord {
         // Discord: the name's line 91 px under the popout avatar's top (the
         // 140 px header, 8 px, the body's 4 px), 140 in the full profile.
         let name_drop = match kind {
-            CardKind::Account => 93.0,
+            CardKind::Account => av_size + 13.0,
+            CardKind::Popout if shape.is_some() => av_size + 11.0,
             CardKind::Full => 140.0,
             // (The DM panel: 95 px, its header being 144 px.)
             CardKind::Panel => 95.0,
@@ -1654,6 +1701,7 @@ impl RustCord {
                     let hint = if guild.is_some() { user.display_name() } else { &user.username };
                     ui.put(name_rect, TextEdit::singleline(&mut e.draft.name).id(name_id).font(name_font).hint_text(hint).char_limit(32).margin(Margin::ZERO)).rect
                 }
+                _ if middle => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.center() - vec2(0.0, lift), Align2::CENTER_CENTER, &display, name_font, &user, t.header_primary),
                 _ => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &display, name_font, &user, t.header_primary),
             };
             if edit.is_some() && !can_name {
@@ -1735,7 +1783,7 @@ impl RustCord {
             }
             // Server tag chip + badges chip.
             // Like Discord: six badges, then "+N" (hover lists the rest).
-            let badges: Vec<_> = profile.map(|p| p.badges.iter().chain(p.guild_badges.iter()).cloned().collect()).unwrap_or_default();
+            let badges: Vec<_> = profile.filter(|_| shows(CardPart::Chips)).map(|p| p.badges.iter().chain(p.guild_badges.iter()).cloned().collect()).unwrap_or_default();
             // The badge API's list is drawn with its own icons, other pictures
             // than the profile's: the profile's stay until those have loaded,
             // so the row doesn't go blank when the list arrives.
@@ -1747,7 +1795,7 @@ impl RustCord {
                     .filter(|rich| super::badges::icons_loaded(ui.ctx(), rich.iter().take(6), vec2(20.0, 20.0)))
             };
             // Badges you only wear for yourself (LiquidGlass).
-            let worn = glass.as_ref().filter(|g| is_me && !g.badges.is_empty()).map(|g| &g.badges);
+            let worn = glass.as_ref().filter(|g| is_me && !g.badges.is_empty() && shows(CardPart::Chips)).map(|g| &g.badges);
             let rich_badges = match worn {
                 Some(worn) => {
                     let plain = |b: &discord::model::ProfileBadge| super::badges::BadgeInfo {
@@ -1767,8 +1815,8 @@ impl RustCord {
             // RustCord's own badge (from its registry) comes after the six
             // Discord badges that are shown (before "+N"), and takes none of
             // their places.
-            let rustcord = if user.bot || user.system { None } else { self.rustcord_member(user.id) };
-            let tag = user.server_tag();
+            let rustcord = if user.bot || user.system || !shows(CardPart::Chips) { None } else { self.rustcord_member(user.id) };
+            let tag = user.server_tag().filter(|_| shows(CardPart::Chips));
             // Your own full profile: a ▾ to choose which server's tag you wear.
             let pick_tag = is_me && !expandable;
             let badge_count = rich_badges.as_ref().filter(|r| !r.is_empty()).map_or(badges.len(), |r| r.len());
@@ -1797,6 +1845,21 @@ impl RustCord {
             // profile): a short name has its tag and badges beside it.
             {
                 ui.horizontal_wrapped(|ui| {
+                    // In the middle: as wide as each row was in the last frame.
+                    let row_id = |n: u8| egui::Id::new(("card_row", user.id.0, kind as u8, n));
+                    let row_start = |ui: &mut Ui, n: u8| {
+                        if middle {
+                            let used = ui.data(|d| d.get_temp::<f32>(row_id(n))).unwrap_or(0.0);
+                            ui.add_space(((ui.max_rect().width() - used) / 2.0).max(0.0));
+                        }
+                        ui.cursor().left()
+                    };
+                    let row_end = |ui: &Ui, n: u8, start: f32| {
+                        let used = ui.cursor().left() - ui.spacing().item_spacing.x - start;
+                        if middle && ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<f32>(row_id(n)), used)) != used {
+                            ui.ctx().request_repaint();
+                        }
+                    };
                     // (Discord's gap: 6 px with pronouns in the row, 9.33 without.)
                     let pronouns = profile.and_then(|p| p.pronouns());
                     let apart = if pronouns.is_some() || kind == CardKind::Account { 6.0 } else { 9.33 };
@@ -1805,6 +1868,7 @@ impl RustCord {
                         CardKind::Account => 3.0,
                         _ => 2.0,
                     });
+                    let mut start = row_start(ui, 0);
                     let text = |ui: &mut Ui, s: String, after: f32| -> egui::Response {
                         let mut job = egui::text::LayoutJob::simple_singleline(s, FontId::proportional(14.0), t.header_primary);
                         job.wrap = egui::text::TextWrapping::truncate_at_width(ui.max_rect().width() - after);
@@ -1822,6 +1886,8 @@ impl RustCord {
                         None => crate::streamer::username(&user).into_owned(),
                     };
                     let concealed = crate::streamer::hides_personal() && crate::streamer::is_concealed(&handle);
+                    // (The one you wrote in the Profile Builder.)
+                    let handle = builder.as_ref().filter(|_| edit.is_none()).and_then(super::glass::bio::username).map_or(handle, str::to_owned);
                     let mut username = text(ui, handle, 0.0);
                     if concealed {
                         username = username.on_hover_text(crate::i18n::tr("Streamer Mode Enabled"));
@@ -1853,8 +1919,11 @@ impl RustCord {
                         text(ui, pr.to_string(), 2.0).on_hover_text(crate::i18n::tr("Pronouns"));
                     }
                     // (Your account card keeps its chips on their own row.)
-                    if kind == CardKind::Account && (tag.is_some() || !badges.is_empty() || worn.is_some() || rustcord.is_some() || user.bot || user.system) {
+                    row_end(ui, 0, start);
+                    let chips = tag.is_some() || !badges.is_empty() || worn.is_some() || rustcord.is_some() || user.bot || user.system;
+                    if (kind == CardKind::Account || middle) && chips {
                         ui.end_row();
+                        start = row_start(ui, 1);
                     }
                     if let Some((tag, badge)) = tag {
                         if let (Some(pos), Some(g)) = (self.profile_tag_chip(ui, t, &tag, badge, chip_edge), user.server_tag_guild()) {
@@ -1883,7 +1952,7 @@ impl RustCord {
                     }
                     if !badges.is_empty() || worn.is_some() || rustcord.is_some() {
                         // (A frame doesn't wrap by itself: start the next row when it won't fit.)
-                        if ui.cursor().left() > ui.max_rect().left() + 1.0 && ui.available_size_before_wrap().x < badges_w {
+                        if ui.cursor().left() > start + 1.0 && ui.available_size_before_wrap().x < badges_w {
                             ui.end_row();
                         }
                         let rustcord_badge = |ui: &mut Ui| {
@@ -1955,6 +2024,9 @@ impl RustCord {
                                 }
                             });
                         });
+                    }
+                    if chips {
+                        row_end(ui, 1, start);
                     }
                 });
             }
@@ -2067,6 +2139,7 @@ impl RustCord {
                         }
                     });
                 });
+            } else if !shows(CardPart::About) {
             } else if let Some(bio) = builder.as_ref().map(|b| b.about.trim()).filter(|a| !a.is_empty()).or_else(|| profile.and_then(|p| p.bio())).filter(|_| !crate::streamer::hides_personal()) {
                 // (Streamer Mode hides bios, as Discord's cards and profiles do.)
                 if expandable {
@@ -2076,7 +2149,23 @@ impl RustCord {
                         CardKind::Account => 7.0,
                         _ => 12.0,
                     });
-                    out.expand |= self.clamped_bio(ui, t, guild, bio, actions);
+                    if middle {
+                        // (A short one stands in the middle: as wide as it was in the last frame.)
+                        let id = egui::Id::new(("card_row", user.id.0, kind as u8, 2u8));
+                        let used = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+                        let from = ui.cursor().left() + ((ui.available_width() - used) / 2.0).max(0.0);
+                        let area = ui.available_rect_before_wrap().with_min_x(from);
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area), |ui| {
+                            out.expand |= self.clamped_bio(ui, t, guild, bio, actions);
+                        });
+                        let now = ui.data(|d| d.get_temp::<f32>(egui::Id::new("bio_width"))).unwrap_or(0.0).ceil();
+                        if now != used {
+                            ui.data_mut(|d| d.insert_temp(id, now));
+                            ui.ctx().request_repaint();
+                        }
+                    } else {
+                        out.expand |= self.clamped_bio(ui, t, guild, bio, actions);
+                    }
                 } else {
                     ui.add_space(24.0);
                     let fake = Message { guild_id: guild, ..Default::default() };
@@ -2379,15 +2468,19 @@ impl RustCord {
             }
 
             // How far your next Nitro badge is: under everything of Discord's.
-            if let Some(next) = self.next_nitro_badge().filter(|_| is_me && edit.is_none() && glass.as_ref().is_some_and(|g| g.countdown)) {
+            if let Some(next) = self.next_nitro_badge().filter(|_| is_me && edit.is_none() && glass.as_ref().is_some_and(|g| g.countdown) && shows(CardPart::Nitro)) {
                 ui.add_space(14.0);
                 super::glass::countdown(ui, t, &next, self.theme_raw(user.id, guild).map_or(t.accent, |c| c.1));
+            }
+            // The Profile Builder's clock, song and services.
+            if let Some(b) = builder.as_ref().filter(|_| edit.is_none()) {
+                super::glass::bio::on_card(ui, b, &self.audio);
             }
             };
             // Like Discord: a popout taller than the window (20 px to spare)
             // scrolls between its header and its message box.
             if kind == CardKind::Popout {
-                let room = (ui.ctx().screen_rect().height() - 20.0 - (BANNER_H + 43.0 + inset) - (16.0 + 46.0 + 16.0 + inset)).max(120.0);
+                let room = (ui.ctx().screen_rect().height() - 20.0 - (banner_h + 43.0) - (16.0 + 46.0 + 16.0 + inset)).max(120.0);
                 crate::ui::scroll::vertical().id_salt(("profile_popout_body", user.id.0)).max_height(room).auto_shrink([false, true]).show(ui, |ui| sections(ui));
             } else {
                 sections(ui);
@@ -2654,7 +2747,8 @@ impl RustCord {
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let inset = self.popout_inset(user.id, guild);
                 let frame = Frame::none().rounding(8.0).show(ui, |ui| {
-                    out = self.profile_card(ui, POPOUT_W + 2.0 * inset, &user, guild, bg, Some(&mut draft), CardKind::Popout, inset, &mut actions, None);
+                    let w = self.card_shape(user.id).width + 2.0 * inset;
+                    out = self.profile_card(ui, w, &user, guild, bg, Some(&mut draft), CardKind::Popout, inset, &mut actions, None);
                 });
                 let rect = frame.response.rect;
                 ui.painter().set(bg_slot, with_popout_shadow(self.popout_shapes(ui.ctx(), rect, user.id, guild), rect));
@@ -3174,6 +3268,120 @@ impl RustCord {
 
     // ---- account menu (your own card + status) ------------------------------
 
+    /// The rows under your account card: a list in two groups, or one row of icons.
+    fn account_rows(&self, ui: &mut Ui, card: &Card) -> Vec<RowSeen> {
+        let t = &self.theme;
+        let color = if t.light { t.header_secondary } else { Color32::from_rgb(0xb5, 0xba, 0xc1) };
+        let status = if self.store.my_status.is_empty() { "online" } else { self.store.my_status.as_str() };
+        let orbs = self.api_results.get("orbs-balance").map(|r| r.as_ref().ok().and_then(|v| v["balance"].as_u64()));
+        let badges = self.profiles.get(&(self.store.me_id().unwrap_or_default(), None)).and_then(|r| r.as_ref().ok()).is_some_and(|p| !p.badges.is_empty());
+        let there = |row: AccountRow| match row {
+            AccountRow::Edit => card.shows(CardPart::Edit),
+            AccountRow::Look => super::glass::active() && card.shows(CardPart::Look),
+            AccountRow::Presence => card.shows(CardPart::Presence),
+            // Discord's "Badges" row: the "Your badges" window.
+            AccountRow::Badges => badges && card.shows(CardPart::Badges),
+            // (Its place is kept while the balance loads: the rows below would jump.)
+            AccountRow::Orbs => orbs != Some(None) && card.shows(CardPart::Orbs),
+            AccountRow::Switch => card.shows(CardPart::Switch),
+            AccountRow::CopyId => card.shows(CardPart::CopyId),
+        };
+        let of = |row: AccountRow| match row {
+            AccountRow::Edit => (icon::EDIT, crate::i18n::tr("Edit Profile").to_owned(), false),
+            AccountRow::Look => (icon::STAR, crate::i18n::tr("My profile's look").to_owned(), false),
+            AccountRow::Presence => ("", crate::i18n::tr(status_label(status)).to_owned(), true),
+            AccountRow::Badges => (icon::BADGE, crate::i18n::tr("Badges").to_owned(), false),
+            AccountRow::Orbs => (icon::ORBS, orbs.flatten().map(|n| crate::i18n::trf("{n} Orbs", &[("n", &super::popups::group_digits(n))])).unwrap_or_default(), orbs.flatten().is_some()),
+            AccountRow::Switch => (icon::USER_CIRCLE_FILLED, crate::i18n::tr("Switch Accounts").to_owned(), true),
+            AccountRow::CopyId => (icon::ID, crate::i18n::tr("Copy User ID").to_owned(), false),
+        };
+        let sign = |ui: &Ui, at: Pos2, glyph: &str, side: f32| {
+            if glyph.is_empty() {
+                paint_status_dot(ui, at, side * 0.32, if status == "invisible" { "offline" } else { status }, Color32::TRANSPARENT);
+            } else {
+                super::paint_icon(ui.painter(), Rect::from_center_size(at, Vec2::splat(side)), glyph, color);
+            }
+        };
+        const FIRST: [AccountRow; 5] = [AccountRow::Edit, AccountRow::Look, AccountRow::Presence, AccountRow::Badges, AccountRow::Orbs];
+        const SECOND: [AccountRow; 2] = [AccountRow::Switch, AccountRow::CopyId];
+        let all: [&[AccountRow]; 2] = if card.icons { [&[AccountRow::Edit, AccountRow::Look, AccountRow::Presence, AccountRow::Badges, AccountRow::Orbs, AccountRow::Switch, AccountRow::CopyId], &[]] } else { [&FIRST, &SECOND] };
+        let mut seen = Vec::new();
+        Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 9.0, bottom: 22.0 }).show(ui, |ui| {
+            // (With every row hidden the card still has its foot.)
+            ui.set_width(card.width - 32.0);
+            ui.spacing_mut().item_spacing.y = 12.0;
+            for group in all {
+                let rows: Vec<AccountRow> = group.iter().copied().filter(|r| there(*r)).collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                // A rounded group of rows with hairlines between them.
+                Frame::none().fill(overlay(0.12)).rounding(8.0).inner_margin(8.0).show(ui, |ui| {
+                    // The card's 16px margins and this frame's own 8px.
+                    ui.set_width(card.width - 32.0 - 16.0);
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if card.icons {
+                        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+                        let one = line.width() / rows.len() as f32;
+                        for (i, row) in rows.into_iter().enumerate() {
+                            let (glyph, label, _) = of(row);
+                            let r = Rect::from_min_size(line.min + vec2(one * i as f32, 0.0), vec2(one, 36.0));
+                            let resp = ui.interact(r, ui.id().with(("account_icon", row as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(one.min(44.0), 36.0)), 8.0, overlay(0.16));
+                            }
+                            sign(ui, r.center(), glyph, 20.0);
+                            seen.push(RowSeen { row, at: pos2(line.right(), r.top()), hovered: resp.hovered(), clicked: resp.clicked() });
+                            resp.on_hover_text(label);
+                        }
+                        return;
+                    }
+                    for (i, row) in rows.into_iter().enumerate() {
+                        if i > 0 {
+                            // 8 px, a hairline (4 px in from the rows' ends), 8 px.
+                            ui.add_space(8.0);
+                            let x = ui.max_rect().x_range();
+                            ui.painter().hline(egui::Rangef::new(x.min + 4.0, x.max - 4.0), ui.cursor().top() + 0.5, Stroke::new(1.0_f32, t.border_subtle));
+                            ui.add_space(9.0);
+                        }
+                        let (glyph, label, chevron) = of(row);
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, 8.0, overlay(0.16));
+                        }
+                        sign(ui, r.left_center() + vec2(16.0, 0.0), glyph, 16.0);
+                        if label.is_empty() {
+                            // (The amount, until it is here.)
+                            ui.painter().rect_filled(Rect::from_min_size(r.left_center() + vec2(32.0, -6.0), vec2(72.0, 12.0)), 6.0, overlay(0.1));
+                        }
+                        ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, label, crate::style::medium(14.0), color);
+                        if chevron {
+                            super::paint_icon(ui.painter(), Rect::from_center_size(r.right_center() - vec2(16.0, 0.0), vec2(16.0, 16.0)), icon::CHEVRON_SMALL_RIGHT, color);
+                        }
+                        seen.push(RowSeen { row, at: r.right_top(), hovered: resp.hovered(), clicked: resp.clicked() });
+                    }
+                });
+            }
+        });
+        seen
+    }
+
+    /// Your account card to look at while its shape is made: nothing on it does anything.
+    pub(super) fn account_card_shown(&mut self, ui: &mut Ui, width: f32) {
+        let Some(me) = self.store.me.clone() else { return };
+        let shape = Card { width, ..self.card_shape(me.id) };
+        let bg = self.popout_background(me.id, None);
+        let inset = self.popout_inset(me.id, None);
+        let slot = ui.painter().add(egui::Shape::Noop);
+        let card = ui.push_id("account_card_shown", |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let _ = self.profile_card(ui, width, &me, None, bg, None, CardKind::Account, inset, &mut Vec::new(), None);
+            self.account_rows(ui, &shape);
+        });
+        ui.painter().set(slot, self.popout_shapes(ui.ctx(), card.response.rect, me.id, None));
+    }
+
     pub fn account_menu_ui(&mut self, ctx: &egui::Context) {
         if self.account_menu.is_none() {
             return;
@@ -3186,13 +3394,10 @@ impl RustCord {
         let bg = self.popout_background(me.id, None);
         let current = if self.store.my_status.is_empty() { "online".to_string() } else { self.store.my_status.clone() };
         let bold14 = bold_font(14.0);
-        let label14 = crate::style::medium(14.0);
-        let subtle = if t.light { t.header_secondary } else { Color32::from_rgb(0xb5, 0xba, 0xc1) };
         let mut orbs_open = menu.orbs_open;
+        let shape = self.card_shape(me.id);
         // Your Orbs balance (Discord's GET /users/@me/virtual-currency/balance).
         let orbs: Option<u64> = self.api_results.get("orbs-balance").and_then(|r| r.as_ref().ok()).and_then(|v| v["balance"].as_u64());
-        // Not answered yet (it's asked for the first time the menu opens).
-        let orbs_loading = !self.api_results.contains_key("orbs-balance");
 
         let mut actions = Vec::new();
         let mut out = CardOut::default();
@@ -3204,46 +3409,7 @@ impl RustCord {
         let accounts = super::switch_accounts::listed_accounts(self);
         let active_account = self.account.or(Some(me.id));
         let mut open_badges = false;
-        let my_badges: Vec<discord::model::ProfileBadge> =
-            self.profiles.get(&(me.id, None)).and_then(|r| r.as_ref().ok()).map(|p| p.badges.clone()).unwrap_or_default();
         let mut flyout_at: Option<egui::Pos2> = None;
-        // One menu row: icon (or status dot), label, optional chevron.
-        let row = |ui: &mut Ui, glyph: Option<&str>, dot: Option<&str>, label: &str, chevron: bool, color: Color32| -> egui::Response {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.hovered() {
-                ui.painter().rect_filled(r, 8.0, overlay(0.16));
-            }
-            if let Some(g) = glyph {
-                super::paint_icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), vec2(16.0, 16.0)), g, color);
-            }
-            if let Some(s) = dot {
-                paint_status_dot(ui, r.left_center() + vec2(16.0, 0.0), 5.0, s, Color32::TRANSPARENT);
-            }
-            ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr(label), label14.clone(), color);
-            if chevron {
-                super::paint_icon(ui.painter(), Rect::from_center_size(r.right_center() - vec2(16.0, 0.0), vec2(16.0, 16.0)), icon::CHEVRON_SMALL_RIGHT, color);
-            }
-            resp
-        };
-        // A rounded group of rows with hairlines between them.
-        let group = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
-            Frame::none().fill(overlay(0.12)).rounding(8.0).inner_margin(8.0).show(ui, |ui| {
-                // The card's 16px margins and this frame's own 8px.
-                ui.set_width(POPOUT_W - 32.0 - 16.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                add(ui);
-            });
-        };
-        // 8 px, a hairline (4 px in from the rows' ends), 8 px.
-        let divider = |ui: &mut Ui| {
-            ui.add_space(8.0);
-            let y = ui.cursor().top() + 0.5;
-            let x = ui.max_rect().x_range();
-            ui.painter().hline(egui::Rangef::new(x.min + 4.0, x.max - 4.0), y, Stroke::new(1.0_f32, t.border_subtle));
-            ui.add_space(9.0);
-        };
-
         let area = egui::Area::new(egui::Id::new("account_menu"))
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
@@ -3262,97 +3428,30 @@ impl RustCord {
                 let room = (anchor.y - 8.0 - ctx.screen_rect().top() - 12.0).max(160.0);
                 let frame = Frame::none().rounding(8.0).show(ui, |ui| {
                     crate::ui::scroll::vertical().id_salt("account_menu_scroll").max_height(room).min_scrolled_height(room).auto_shrink([true, true]).show(ui, |ui| {
-                        out = self.profile_card(ui, POPOUT_W, &me, None, bg, None, CardKind::Account, inset, &mut actions, None);
-                        Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 9.0, bottom: 22.0 }).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 12.0;
-                            group(ui, &mut |ui| {
-                                let r = row(ui, Some(icon::EDIT), None, crate::i18n::tr("Edit Profile"), false, subtle);
-                                if r.clicked() {
-                                    out.edit_profile = true;
-                                }
-                                if super::glass::active() {
-                                    divider(ui);
-                                    out.glass |= row(ui, Some(icon::STAR), None, crate::i18n::tr("My profile's look"), false, subtle).clicked();
-                                }
-                                if r.hovered() {
-                                    status_open = false;
-                                    switch_open = false;
-                                    orbs_open = false;
-                                }
-                                divider(ui);
-                                let shown = current.as_str();
-                                let dot = if shown == "invisible" { "offline" } else { shown };
-                                let r = row(ui, None, Some(dot), status_label(shown), true, subtle);
-                                if r.hovered() || r.clicked() {
-                                    status_open = true;
-                                    switch_open = false;
-                                    orbs_open = false;
-                                    flyout_at = Some(r.rect.right_top());
-                                } else if status_open {
-                                    flyout_at = Some(r.rect.right_top());
-                                }
-                                // Discord's "Badges" row: the "Your badges" window.
-                                if !my_badges.is_empty() {
-                                    divider(ui);
-                                    let r = row(ui, Some(icon::BADGE), None, "Badges", false, subtle);
-                                    if r.clicked() {
-                                        open_badges = true;
-                                    }
-                                    if r.hovered() {
-                                        status_open = false;
-                                        switch_open = false;
-                                        orbs_open = false;
-                                    }
-                                }
-                                // Discord's "560 Orbs" row: your balance; its flyout is the wallet.
-                                if let Some(n) = orbs {
-                                    divider(ui);
-                                    let r = row(ui, Some(icon::ORBS), None, &crate::i18n::trf("{n} Orbs", &[("n", &super::popups::group_digits(n))]), true, subtle);
-                                    if r.hovered() || r.clicked() {
-                                        orbs_open = true;
-                                        status_open = false;
-                                        switch_open = false;
-                                        flyout_at = Some(r.rect.right_top());
-                                    } else if orbs_open {
-                                        flyout_at = Some(r.rect.right_top());
-                                    }
-                                } else if orbs_loading {
-                                    // Its place is kept while the balance loads, with a
-                                    // placeholder line for the amount: the rows below
-                                    // would jump when it came.
-                                    divider(ui);
-                                    let r = row(ui, Some(icon::ORBS), None, "", false, subtle);
-                                    let line = Rect::from_min_size(r.rect.left_center() + vec2(32.0, -6.0), vec2(72.0, 12.0));
-                                    ui.painter().rect_filled(line, 6.0, overlay(0.1));
-                                    if r.hovered() {
-                                        status_open = false;
-                                        switch_open = false;
-                                        orbs_open = false;
-                                    }
-                                }
-                            });
-                            group(ui, &mut |ui| {
-                                let r = row(ui, Some(icon::USER_CIRCLE_FILLED), None, "Switch Accounts", true, subtle);
-                                if r.hovered() || r.clicked() {
-                                    switch_open = true;
-                                    status_open = false;
-                                    orbs_open = false;
-                                    flyout_at = Some(r.rect.right_top());
-                                } else if switch_open {
-                                    flyout_at = Some(r.rect.right_top());
-                                }
-                                divider(ui);
-                                let r = row(ui, Some(icon::ID), None, "Copy User ID", false, subtle);
-                                if r.clicked() {
-                                    copy_id = true;
-                                }
-                                if r.hovered() {
-                                    status_open = false;
-                                    switch_open = false;
-                                    orbs_open = false;
-                                }
-                            });
-                        });
+                        out = self.profile_card(ui, shape.width, &me, None, bg, None, CardKind::Account, inset, &mut actions, None);
+                        for r in self.account_rows(ui, &shape) {
+                            // (Those with a flyout open it, and shut the others'.)
+                            let open = match r.row {
+                                AccountRow::Presence => Some(&mut status_open),
+                                AccountRow::Orbs if orbs.is_some() => Some(&mut orbs_open),
+                                AccountRow::Switch => Some(&mut switch_open),
+                                _ => None,
+                            };
+                            let was = open.is_some_and(|open| *open);
+                            if r.hovered || r.clicked {
+                                (status_open, orbs_open, switch_open) = (r.row == AccountRow::Presence, r.row == AccountRow::Orbs && orbs.is_some(), r.row == AccountRow::Switch);
+                            }
+                            if was || ((r.hovered || r.clicked) && (status_open || orbs_open || switch_open)) {
+                                flyout_at = Some(r.at);
+                            }
+                            match r.row {
+                                AccountRow::Edit => out.edit_profile |= r.clicked,
+                                AccountRow::Look => out.glass |= r.clicked,
+                                AccountRow::Badges => open_badges |= r.clicked,
+                                AccountRow::CopyId => copy_id |= r.clicked,
+                                AccountRow::Presence | AccountRow::Orbs | AccountRow::Switch => {}
+                            }
+                        }
                     });
                 });
                 let rect = frame.response.rect;
@@ -3516,7 +3615,8 @@ impl RustCord {
             }
         } else if open_badges {
             self.account_menu = None;
-            self.badges_view = Some((my_badges, 0));
+            let badges = self.profiles.get(&(me.id, None)).and_then(|r| r.as_ref().ok()).map(|p| p.badges.clone()).unwrap_or_default();
+            self.badges_view = Some((badges, 0));
         } else if copy_id {
             ctx.copy_text(me.id.to_string());
             self.account_menu = None;
@@ -3738,8 +3838,7 @@ impl RustCord {
             ui.painter().add(egui::Shape::Rect(POPOUT_SHADOW.as_shape(modal, Rounding::same(corner))));
             // (With LiquidGlass one pane, or your own background: the gradient's
             // two halves would each be a pane, with a hard line between them.)
-            let shade = [90, 140].map(Color32::from_black_alpha);
-            let own = self.own_bio(user.id).and_then(|bio| super::glass::bio::card_behind(ctx, modal, Rounding::same(corner), &bio, shade));
+            let own = self.own_bio(user.id).and_then(|bio| super::glass::bio::card_behind(ctx, modal, Rounding::same(corner), &bio, ct.light));
             match self.theme_colors(user.id, guild) {
                 _ if own.is_some() => ui.painter().extend(own.clone()),
                 _ if super::glass::active() => drop(ui.painter().rect_filled(modal, corner, t.bg_primary)),

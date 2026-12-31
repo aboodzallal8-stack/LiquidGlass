@@ -4,7 +4,7 @@
 
 use super::badges;
 use super::control::{amounts, choice, percent, pixels, subheading, switch};
-use super::model::{self, Bio, BioEffect, BioLayout, Game, LinkCard, Rgb, Section, Social, Work};
+use super::model::{self, Bio, BioEffect, BioLayout, Card, CardPart, Game, LinkCard, Rgb, Section, Social, Work};
 use super::net::{ending, Body, Job, Song};
 use super::picker::colour;
 use super::{rgb, studio};
@@ -143,6 +143,7 @@ enum Page {
     Me,
     Pictures,
     Card,
+    Discord,
     Frame,
     Badges,
     Socials,
@@ -152,10 +153,11 @@ enum Page {
     Order,
 }
 
-const PAGES: [(Page, &str); 10] = [
+const PAGES: [(Page, &str); 11] = [
     (Page::Me, "Who you are"),
     (Page::Pictures, "Pictures"),
     (Page::Card, "Look of the card"),
+    (Page::Discord, "My Discord card"),
     (Page::Frame, "Avatar decoration"),
     (Page::Badges, "Badges"),
     (Page::Socials, "Socials"),
@@ -205,6 +207,7 @@ pub struct Desk {
     tune_asked: Option<String>,
     songs: Vec<Song>,
     tune_waiting: bool,
+    tune_error: Option<String>,
 }
 
 /// An address that is a file itself, by its ending.
@@ -291,6 +294,7 @@ impl Desk {
             return;
         }
         self.tune_waiting = false;
+        self.tune_error = result.as_ref().err().cloned();
         self.songs = result.unwrap_or_default();
     }
 
@@ -370,14 +374,15 @@ fn part(rect: Vec2, size: Vec2, at: [f32; 3]) -> Rect {
 /// A picture, GIF or clip over all of `rect`, moving if it does. `fade`: it
 /// melts away towards the bottom. False while there is nothing to show.
 pub(in crate::ui) fn media(ui: &Ui, rect: Rect, rounding: Rounding, url: &str, at: [f32; 3], fade: bool) -> bool {
-    let shapes = media_shapes(ui.ctx(), rect, rounding, url, at, fade);
+    let shapes = media_shapes(ui.ctx(), rect, rounding, url, at, fade, false);
     let there = !shapes.is_empty();
     ui.painter().extend(shapes);
     there
 }
 
-/// What [`media`] draws: nothing while there is nothing to show.
-fn media_shapes(ctx: &egui::Context, rect: Rect, rounding: Rounding, url: &str, at: [f32; 3], fade: bool) -> Vec<Shape> {
+/// What [`media`] draws: nothing while there is nothing to show. `bars`: a
+/// film's black bars that are part of the picture are left out.
+fn media_shapes(ctx: &egui::Context, rect: Rect, rounding: Rounding, url: &str, at: [f32; 3], fade: bool, bars: bool) -> Vec<Shape> {
     let url = url.trim();
     if !url.starts_with("https://") && !url.starts_with(SCHEME) {
         return Vec::new();
@@ -386,8 +391,10 @@ fn media_shapes(ctx: &egui::Context, rect: Rect, rounding: Rounding, url: &str, 
     let clip = kind == "mp4";
     let frame = matches!(kind.as_str(), "gif" | "mp4" | "webp").then(|| crate::video::frame_uri(&crate::video::effect_key(url, rect.width() * ctx.pixels_per_point()), crate::ui::animating())).flatten();
     let Some(uri) = frame.or_else(|| (!clip).then(|| url.to_owned())) else { return Vec::new() };
-    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri).load_for_size(ctx, rect.size()) else { return Vec::new() };
-    let uv = part(rect.size(), texture.size, at);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri.clone()).load_for_size(ctx, rect.size()) else { return Vec::new() };
+    let seen = if bars { within_bars(ctx, url, &uri) } else { Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)) };
+    let uv = part(rect.size(), texture.size * seen.size(), at);
+    let uv = Rect::from_min_size(seen.min + uv.min.to_vec2() * seen.size(), uv.size() * seen.size());
     let slice = |r: Rect, rounding: Rounding, alpha: f32| {
         let y = |v: f32| uv.top() + uv.height() * (v - rect.top()) / rect.height();
         let uv = Rect::from_min_max(pos2(uv.left(), y(r.top())), pos2(uv.right(), y(r.bottom())));
@@ -409,15 +416,64 @@ fn media_shapes(ctx: &egui::Context, rect: Rect, rounding: Rounding, url: &str, 
     vec![top, Shape::mesh(mesh)]
 }
 
+/// What of `url`'s picture is inside the black bars above and below it, or
+/// beside it. A clip is looked at in several of its frames (`uri` is the one
+/// now): one of them may be dark all over.
+fn within_bars(ctx: &egui::Context, url: &str, uri: &str) -> Rect {
+    type Looked = (Option<Vec2>, u8, Instant);
+    static LOOKED: std::sync::Mutex<Option<HashMap<String, Looked>>> = std::sync::Mutex::new(None);
+    const LOOKS: u8 = 12;
+    let of = |bar: Option<Vec2>| bar.map_or(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), |b| Rect::from_min_max(b.to_pos2(), Pos2::new(1.0, 1.0) - b));
+    let known = |f: &dyn Fn(&mut HashMap<String, Looked>) -> Option<Looked>| f(LOOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(HashMap::new));
+    let (bar, looks, at) = known(&|m| m.get(url).copied()).unwrap_or((None, 0, Instant::now()));
+    if looks >= LOOKS || (looks > 0 && at.elapsed() < Duration::from_millis(150)) {
+        return of(bar);
+    }
+    let Ok(egui::load::ImagePoll::Ready { image }) = ctx.try_load_image(uri, egui::SizeHint::default()) else { return of(bar) };
+    // (The least of all its frames; a still picture has one.)
+    let bar = match (bar, black_bars(&image)) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let looks = if uri == url { LOOKS } else { looks + 1 };
+    known(&|m| m.insert(url.to_owned(), (bar, looks, Instant::now())));
+    of(bar)
+}
+
+/// How much of a picture is a black bar on its left and right, and above and
+/// below (from 0 to 1, as much on both sides). None for one black all over.
+fn black_bars(image: &egui::ColorImage) -> Option<Vec2> {
+    let [w, h] = image.size;
+    let dark = |x: usize, y: usize| {
+        let c = image.pixels[y * w + x];
+        c.r().max(c.g()).max(c.b()) <= 20
+    };
+    let across = |y: usize| (0..w).filter(|x| !dark(*x, y)).count() * 200 <= w;
+    let down = |x: usize| (0..h).filter(|y| !dark(x, *y)).count() * 200 <= h;
+    let top = (0..h).position(|y| !across(y))?;
+    let left = (0..w).position(|x| !down(x))?;
+    let bottom = (0..h).rev().position(|y| !across(y))?;
+    let right = (0..w).rev().position(|x| !down(x))?;
+    // Bars are alike on both sides: a dark sky or a dark floor isn't one. (A
+    // point more: a bar's edge is smeared in a clip.)
+    let bar = |a: usize, b: usize, all: usize| {
+        let least = a.min(b);
+        if a.abs_diff(b) * 25 > all || least * 50 < all || least * 5 > all * 2 { 0.0 } else { (a.max(b) + 1) as f32 / all as f32 }
+    };
+    Some(vec2(bar(left, right, w), bar(top, bottom, h)))
+}
+
 /// The background picked in the builder with what falls over it, behind one of
-/// your Discord cards; `shade`: over it at the top and the bottom, for the text
-/// on it. None without one.
-pub(in crate::ui) fn card_behind(ctx: &egui::Context, rect: Rect, rounding: Rounding, bio: &Bio, shade: [Color32; 2]) -> Option<Shape> {
-    let mut shapes = media_shapes(ctx, rect, rounding, &bio.background, bio.background_at, false);
+/// your Discord cards, under a shade for the text on it (`light`: a light one,
+/// for dark text). None without one.
+pub(in crate::ui) fn card_behind(ctx: &egui::Context, rect: Rect, rounding: Rounding, bio: &Bio, light: bool) -> Option<Shape> {
+    let mut shapes = media_shapes(ctx, rect, rounding, &bio.background, bio.background_at, false, true);
     if shapes.is_empty() {
         return None;
     }
     // (Not a plain rectangle: that would turn to glass and hide the picture.)
+    let dark = bio.card.dark / 100.0;
+    let shade = [160.0, 370.0].map(|most| (most * dark).min(240.0) as u8).map(if light { Color32::from_white_alpha } else { Color32::from_black_alpha });
     shapes.push(super::blend(rect, rounding, shade, vec2(0.0, 1.0)));
     shapes.extend(weather(ctx, rect, bio.effect));
     Some(Shape::Vec(shapes))
@@ -457,6 +513,7 @@ fn line(ui: &Ui, text: &str, font: FontId, color: Color32, w: f32) -> std::sync:
 }
 
 /// What was pressed on the profile.
+#[derive(Clone)]
 enum Act {
     Open(String),
     Song,
@@ -488,6 +545,10 @@ struct Shown<'a> {
     frost: bool,
 }
 
+fn clock_tile() -> Tile {
+    Tile { image: String::new(), title: tr("Time").to_owned(), sub: chrono::Local::now().format("%-I:%M %p").to_string(), more: String::new(), url: String::new(), status: None, clock: true }
+}
+
 fn shown<'a>(bio: &'a Bio, me: Option<&'a User>, custom: &'a [model::CustomBadge], store: &crate::store::Store, audio: &crate::audio::AudioPlayer) -> Shown<'a> {
     let own = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
     let name = own(&bio.display).or_else(|| own(&bio.username)).or_else(|| me.map(|u| crate::streamer::name(u).into_owned())).unwrap_or_else(|| tr("Your name").to_owned());
@@ -504,8 +565,7 @@ fn shown<'a>(bio: &'a Bio, me: Option<&'a User>, custom: &'a [model::CustomBadge
         tiles.push(Tile { image: u.avatar_or_default(80), title: crate::streamer::name(u).into_owned(), sub, more: image.unwrap_or_default(), url: String::new(), status: Some(store.status_of(u.id).to_owned()), clock: false });
     }
     if bio.clock {
-        let now = chrono::Local::now();
-        tiles.push(Tile { image: String::new(), title: tr("Time").to_owned(), sub: now.format("%-I:%M %p").to_string(), more: String::new(), url: String::new(), status: None, clock: true });
+        tiles.push(clock_tile());
     }
     let tile = |image: &str, title: &str, sub: String, url: &str| Tile { image: image.to_owned(), title: title.trim().to_owned(), sub, more: String::new(), url: url.trim().to_owned(), status: None, clock: false };
     let both = |a: &str, b: &str| [a.trim(), b.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -533,7 +593,9 @@ fn shown<'a>(bio: &'a Bio, me: Option<&'a User>, custom: &'a [model::CustomBadge
 /// The background and what moves over it.
 fn behind(ui: &Ui, rect: Rect, rounding: Rounding, bio: &Bio) {
     plain(ui, rect, rounding.nw, rgb(bio.accent2));
-    if media(ui, rect, rounding, &bio.background, bio.background_at, false) {
+    let picture = media_shapes(ui.ctx(), rect, rounding, &bio.background, bio.background_at, false, true);
+    if !picture.is_empty() {
+        ui.painter().extend(picture);
         plain(ui, rect, rounding.nw, Color32::from_black_alpha(70));
     }
     ui.painter().extend(weather(ui.ctx(), rect, bio.effect));
@@ -630,7 +692,9 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
         job
     };
     let about_h = about.map_or(0.0, |a| ui.painter().layout_job(wrapped(a)).size().y + 4.0 * k);
-    let username = bio.username.trim().trim_start_matches('@');
+    // (Your own on Discord until you write one.)
+    let real = s.me.map(|u| crate::streamer::username(u).into_owned()).unwrap_or_default();
+    let username = self::username(bio).unwrap_or(&real).trim_start_matches('@');
     let user_h = if username.is_empty() { 0.0 } else { 17.0 * k };
     let name_h = 28.0 * k;
     let badge_h = 24.0 * k;
@@ -642,10 +706,8 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
     let head_h = if middle { text_h } else { text_h.max(av) };
     let rows = s.tiles.len().div_ceil(2) as f32;
     let tiles_h = if rows > 0.0 { rows * (TILE + 8.0) * k + 8.0 * k } else { 0.0 };
-    let signs: Vec<(&Social, Option<&Service>)> = if bio.shows(Section::Socials) { bio.socials.iter().filter(|x| leads_to(x).is_some() || !x.label.trim().is_empty()).map(|x| (x, service(&x.kind))).collect() } else { Vec::new() };
-    let (sign, gap) = (24.0 * k, 12.0 * k);
-    let in_row = (((inner + gap) / (sign + gap)) as usize).max(1);
-    let signs_h = signs.len().div_ceil(in_row) as f32 * (sign + gap) + if signs.is_empty() { 0.0 } else { 6.0 * k };
+    let signs = signs_of(bio);
+    let signs_h = signs_height(signs.len(), inner, k);
     let place = Some(bio.place.trim()).filter(|p| !p.is_empty());
     let status = Some(bio.status.trim()).filter(|p| !p.is_empty());
     let foot_h = if place.is_some() || status.is_some() { 22.0 * k } else { 0.0 };
@@ -736,7 +798,7 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
         y += badge_h + 6.0 * k;
     }
     if !username.is_empty() {
-        p.text(pos2(text_x, y + user_h / 2.0), align, format!("@{username}"), FontId::proportional(12.5 * k), white(150));
+        p.text(pos2(text_x, y + user_h / 2.0), align, format!("@{username}"), medium(13.0 * k), white(225));
         y += user_h;
     }
     if let Some(a) = about {
@@ -758,28 +820,7 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
     y += tiles_h;
 
     // The services, as white signs that shine.
-    for (i, (social, of)) in signs.iter().enumerate() {
-        let row = i / in_row;
-        let here = signs.len().saturating_sub(row * in_row).min(in_row);
-        let start = card.center().x - (here as f32 * (sign + gap) - gap) / 2.0;
-        let r = Rect::from_min_size(pos2(start + (i % in_row) as f32 * (sign + gap), y + row as f32 * (sign + gap)), Vec2::splat(sign));
-        let hit = ui.interact(r.expand(gap / 2.0), Id::new(("bio_social", i, k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let r = if hit.hovered() { r.expand(2.0 * k) } else { r };
-        match of {
-            Some(of) => {
-                let uri = self::sign(ui, of, 28.0 * k);
-                for g in [3.0, 1.6] {
-                    egui::Image::new(uri.clone()).tint(accent.gamma_multiply(0.14)).paint_at(ui, r.expand(g * k));
-                }
-                egui::Image::new(uri).tint(accent).paint_at(ui, r);
-            }
-            None => drop(p.text(r.center(), Align2::CENTER_CENTER, icon::LINK, icon_font(sign * 0.8), accent)),
-        }
-        let name = if social.label.trim().is_empty() { of.map_or_else(|| social.url.clone(), |o| o.name.clone()) } else { social.label.clone() };
-        if hit.on_hover_text(name).clicked() {
-            act = leads_to(social).map(Act::Open).or(act);
-        }
-    }
+    act = signs_ui(ui, pos2(card.center().x, y), inner, &signs, bio, k).or(act);
     y += signs_h;
     if foot_h > 0.0 {
         let mut x = card.left() + pad;
@@ -796,6 +837,93 @@ fn laid(ui: &mut Ui, area: Rect, s: &Shown, k: f32, draw: bool) -> (f32, Option<
         act = song_ui(ui, r, s, k).or(act);
     }
     (all, act, card)
+}
+
+/// The username written in the builder: a dot alone isn't one.
+pub(in crate::ui) fn username(bio: &Bio) -> Option<&str> {
+    Some(bio.username.trim()).filter(|u| u.chars().any(char::is_alphanumeric))
+}
+
+/// The services on the card, those that lead somewhere.
+fn signs_of(bio: &Bio) -> Vec<(&Social, Option<&'static Service>)> {
+    if !bio.shows(Section::Socials) {
+        return Vec::new();
+    }
+    bio.socials.iter().filter(|x| leads_to(x).is_some() || !x.label.trim().is_empty()).map(|x| (x, service(&x.kind))).collect()
+}
+
+/// A sign and what is between two, and how many stand in a row `w` wide.
+fn signs_row(w: f32, k: f32) -> (f32, f32, usize) {
+    let (sign, gap) = (24.0 * k, 12.0 * k);
+    (sign, gap, (((w + gap) / (sign + gap)) as usize).max(1))
+}
+
+fn signs_height(count: usize, w: f32, k: f32) -> f32 {
+    let (sign, gap, in_row) = signs_row(w, k);
+    count.div_ceil(in_row) as f32 * (sign + gap) + if count == 0 { 0.0 } else { 6.0 * k }
+}
+
+/// The signs in rows `w` wide, from `top` down.
+fn signs_ui(ui: &Ui, top: Pos2, w: f32, signs: &[(&Social, Option<&Service>)], bio: &Bio, k: f32) -> Option<Act> {
+    let (p, accent) = (ui.painter(), rgb(bio.accent));
+    let (sign, gap, in_row) = signs_row(w, k);
+    let mut act = None;
+    for (i, (social, of)) in signs.iter().enumerate() {
+        let row = i / in_row;
+        let here = signs.len().saturating_sub(row * in_row).min(in_row);
+        let start = top.x - (here as f32 * (sign + gap) - gap) / 2.0;
+        let r = Rect::from_min_size(pos2(start + (i % in_row) as f32 * (sign + gap), top.y + row as f32 * (sign + gap)), Vec2::splat(sign));
+        let hit = ui.interact(r.expand(gap / 2.0), ui.id().with(("bio_social", i, k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let r = if hit.hovered() { r.expand(2.0 * k) } else { r };
+        match of {
+            Some(of) => {
+                let uri = self::sign(ui, of, 28.0 * k);
+                for g in [3.0, 1.6] {
+                    egui::Image::new(uri.clone()).tint(accent.gamma_multiply(0.14)).paint_at(ui, r.expand(g * k));
+                }
+                egui::Image::new(uri).tint(accent).paint_at(ui, r);
+            }
+            None => drop(p.text(r.center(), Align2::CENTER_CENTER, icon::LINK, icon_font(sign * 0.8), accent)),
+        }
+        let name = if social.label.trim().is_empty() { of.map_or_else(|| social.url.clone(), |o| o.name.clone()) } else { social.label.clone() };
+        if hit.on_hover_text(name).clicked() {
+            act = leads_to(social).map(Act::Open).or(act);
+        }
+    }
+    act
+}
+
+/// The clock, the song and the services, on one of your Discord cards.
+pub(in crate::ui) fn on_card(ui: &mut Ui, bio: &Bio, audio: &crate::audio::AudioPlayer) {
+    // (Nobody asked for a clock who never opened the builder.)
+    if *bio == Bio::default() {
+        return;
+    }
+    let (w, k) = (ui.available_width(), 0.88);
+    let song = audio.state(bio.music.trim());
+    let s = Shown { bio, me: None, name: String::new(), badges: Vec::new(), custom: Vec::new(), tiles: Vec::new(), song, frost: false };
+    let mut act = None;
+    let place = |ui: &mut Ui, h: f32| {
+        ui.add_space(10.0);
+        ui.allocate_exact_size(vec2(w, h), Sense::hover()).0
+    };
+    if bio.clock && bio.card.shows(CardPart::Clock) {
+        let r = place(ui, TILE * k);
+        tile_ui(ui, r, &clock_tile(), bio, k, 90);
+    }
+    if (!bio.song.trim().is_empty() || !bio.music.trim().is_empty()) && bio.card.shows(CardPart::Song) {
+        let r = place(ui, SONG * k);
+        act = song_ui(ui, r, &s, k);
+    }
+    let signs = signs_of(bio);
+    if !signs.is_empty() && bio.card.shows(CardPart::Socials) {
+        let r = place(ui, signs_height(signs.len(), w, k) - 12.0 * k);
+        act = signs_ui(ui, r.center_top(), w, &signs, bio, k).or(act);
+    }
+    if let Some(act) = act {
+        ui.data_mut(|d| d.insert_temp(Id::new("bio_card_act"), Some(act)));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The two colours a name is drawn in.
@@ -821,7 +949,7 @@ fn typed_so_far(ui: &Ui, text: &str) -> String {
 /// A small box. True when pressed.
 fn tile_ui(ui: &mut Ui, r: Rect, t: &Tile, bio: &Bio, k: f32, i: usize) -> bool {
     let leads = t.url.starts_with("http");
-    let hit = ui.interact(r, Id::new(("bio_tile", i, k.to_bits())), if leads { Sense::click() } else { Sense::hover() });
+    let hit = ui.interact(r, ui.id().with(("bio_tile", i, k.to_bits())), if leads { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     let round = (bio.round * 0.7).min(TILE / 2.0) * k;
     plain(ui, r, round, white(if leads && hit.hovered() { 48 } else { 26 }));
@@ -868,17 +996,19 @@ fn clock_face(ui: &Ui, r: Rect) {
     use chrono::Timelike;
     let (p, c, half) = (ui.painter(), r.center(), r.width() / 2.0);
     let now = chrono::Local::now();
-    plain(ui, r, half, Color32::from_rgb(16, 16, 18));
-    p.circle_stroke(c, half, Stroke::new(1.0_f32, white(50)));
+    // (Light: it stands on dark cards and on pictures.)
+    let ink = Color32::from_rgb(20, 20, 24);
+    plain(ui, r, half, Color32::from_rgb(244, 244, 248));
+    p.circle_stroke(c, half, Stroke::new((half * 0.07).max(1.0), Color32::from_rgb(150, 150, 160)));
     let hand = |turn: f32, long: f32| c + egui::Vec2::angled(turn * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2) * half * long;
     for i in 0..12 {
         let turn = i as f32 / 12.0;
-        p.line_segment([hand(turn, 0.82), hand(turn, 0.92)], Stroke::new(1.0_f32, white(130)));
+        p.line_segment([hand(turn, 0.82), hand(turn, 0.92)], Stroke::new(if i % 3 == 0 { 2.0_f32 } else { 1.0 }, ink.gamma_multiply(0.75)));
     }
     let (h, m, s) = (now.hour() as f32, now.minute() as f32, now.second() as f32);
-    p.line_segment([c, hand((h % 12.0 + m / 60.0) / 12.0, 0.5)], Stroke::new(2.0_f32, Color32::WHITE));
-    p.line_segment([c, hand((m + s / 60.0) / 60.0, 0.74)], Stroke::new(1.5_f32, Color32::WHITE));
-    p.line_segment([c, hand(s / 60.0, 0.8)], Stroke::new(1.0_f32, Color32::from_rgb(235, 70, 70)));
+    p.line_segment([c, hand((h % 12.0 + m / 60.0) / 12.0, 0.5)], Stroke::new((half * 0.13).max(2.0), ink));
+    p.line_segment([c, hand((m + s / 60.0) / 60.0, 0.74)], Stroke::new((half * 0.09).max(1.5), ink));
+    p.line_segment([c, hand(s / 60.0, 0.8)], Stroke::new(1.0_f32, Color32::from_rgb(225, 40, 40)));
     ui.ctx().request_repaint_after(Duration::from_secs(1));
 }
 
@@ -904,7 +1034,7 @@ fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
     let button = Rect::from_center_size(pos2(pic.right() + 26.0 * k, r.center().y), Vec2::splat(28.0 * k));
     let mut act = None;
     if own || url.starts_with("http") {
-        let hit = ui.interact(button, Id::new(("bio_play", k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let hit = ui.interact(button, ui.id().with(("bio_play", k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         plain(ui, button, button.width() / 2.0, if hit.hovered() { Color32::WHITE } else { white(225) });
         // (A page isn't played here: an arrow out, not a play button.)
         let glyph = if !own { icon::LINK } else if s.song.playing { icon::PAUSE } else { icon::PLAY };
@@ -935,7 +1065,7 @@ fn song_ui(ui: &mut Ui, r: Rect, s: &Shown, k: f32) -> Option<Act> {
         let upto = bar.with_max_x(bar.left() + bar.width() * done);
         p.rect_filled(upto, 2.0 * k, accent);
         p.circle_filled(upto.right_center(), 4.0 * k, Color32::WHITE);
-        let hit = ui.interact(bar.expand2(vec2(0.0, 6.0)), Id::new(("bio_seek", k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let hit = ui.interact(bar.expand2(vec2(0.0, 6.0)), ui.id().with(("bio_seek", k.to_bits())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if let Some(to) = hit.interact_pointer_pos().filter(|_| hit.clicked() && long.is_some()) {
             act = Some(Act::Seek((to.x - bar.left()) / bar.width()));
         }
@@ -960,14 +1090,26 @@ impl RustCord {
             self.bio_effect(Sku(sku));
             self.paint_profile_effect(ui, card, Sku(sku), if frost { 2 } else { 1 }, if frost { 11 } else { 10 }, false);
         }
+        if let Some(act) = act {
+            self.glass_bio_act(ui.ctx(), act);
+        }
+    }
+
+    /// What was pressed on one of your Discord cards, once it is drawn.
+    pub(super) fn glass_card_act(&mut self, ctx: &egui::Context) {
+        if let Some(act) = ctx.data_mut(|d| d.remove_temp::<Option<Act>>(Id::new("bio_card_act")).flatten()) {
+            self.glass_bio_act(ctx, act);
+        }
+    }
+
+    fn glass_bio_act(&mut self, ctx: &egui::Context, act: Act) {
         match act {
-            Some(Act::Open(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
-            Some(Act::Song) => self.glass_bio_song(),
-            Some(Act::Seek(to)) => {
+            Act::Open(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+            Act::Song => self.glass_bio_song(),
+            Act::Seek(to) => {
                 let url = self.glass.look.bio.music.trim().to_owned();
                 self.audio.seek(&url, to);
             }
-            None => {}
         }
     }
 
@@ -988,21 +1130,30 @@ impl RustCord {
     pub(super) fn glass_bio_stage(&mut self, ui: &mut Ui, t: &Theme) {
         let jobs = self.glass.bio.look_behind(&mut self.glass.look.bio, ui.ctx());
         self.studio_send(jobs);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 306.0), Sense::hover());
-        behind(ui, rect, Rounding::same(12.0), &self.glass.look.bio);
-        self.glass_bio_draw(ui, rect, 1.0, false);
-        ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0_f32, white(28)));
-        let corner = Rect::from_min_size(rect.right_top() + vec2(-122.0, 8.0), vec2(114.0, 32.0));
-        // (A child of its own: what follows goes on under the profile.)
-        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        if Button::secondary("Full screen").size(Size::Sm).show(&mut over, t).clicked() {
-            self.glass.bio.full = true;
+        // (That page has the Discord card itself to look at.)
+        if self.glass.bio.page != Page::Discord {
+            // (Songs found need the room more.)
+            let high = if self.glass.bio.page == Page::Music { 170.0 } else { 306.0 };
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+            behind(ui, rect, Rounding::same(12.0), &self.glass.look.bio);
+            self.glass_bio_draw(ui, rect, 1.0, false);
+            ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0_f32, white(28)));
+            let corner = Rect::from_min_size(rect.right_top() + vec2(-122.0, 8.0), vec2(114.0, 32.0));
+            // (A child of its own: what follows goes on under the profile.)
+            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(corner).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            if Button::secondary("Full screen").size(Size::Sm).show(&mut over, t).clicked() {
+                self.glass.bio.full = true;
+            }
+            ui.add_space(8.0);
         }
-        ui.add_space(8.0);
         if let Some(page) = choice(ui, t, &PAGES, self.glass.bio.page) {
             let desk = &mut self.glass.bio;
             (desk.page, desk.gallery) = (page, None);
             desk.find.clear();
+            // (What the card shows of your account, as opening it asks.)
+            if let Some(me) = self.store.me_id().filter(|me| page == Page::Discord && !self.profiles.contains_key(&(*me, None))) {
+                self.backend.send(Command::FetchProfile { user: me, guild: None });
+            }
         }
         ui.add_space(6.0);
         let desc = "Your picture, banner, background, name, frame, effect, nameplate and badges go on your own cards everywhere in RustCord. Only you see them.";
@@ -1064,7 +1215,7 @@ impl RustCord {
                     place_of(ui, t, &mut bio.background_at, !bio.background.trim().is_empty(), "background");
                 }
                 Page::Card => card_page(ui, t, bio),
-                Page::Frame => {}
+                Page::Frame | Page::Discord => {}
                 Page::Badges => badges_page(ui, t, bio, custom.is_empty()),
                 Page::Socials => socials_page(ui, t, desk, bio),
                 Page::Games => games_page(ui, t, desk, bio, &mut asks),
@@ -1082,6 +1233,8 @@ impl RustCord {
         }
         if page == Page::Frame {
             self.frame_page(ui, t);
+        } else if page == Page::Discord {
+            self.card_shape_page(ui, t);
         }
         for ask in asks {
             self.bio_ask(ui.ctx(), ask);
@@ -1131,6 +1284,26 @@ impl RustCord {
             let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
             self.api_get_once(&key, format!("/collectibles-products/{}?locale={}", sku.0, locale));
         }
+    }
+
+    /// Your account card as it is, and what makes its shape beside it.
+    fn card_shape_page(&mut self, ui: &mut Ui, t: &Theme) {
+        if self.glass.look.bio.apart {
+            note(ui, t, "Turn on “Show this on my Discord profile” above to see your shape on it.");
+            ui.add_space(6.0);
+        }
+        let width = self.glass.look.bio.card.width.min(ui.available_width() * 0.5);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                self.account_card_shown(ui, width);
+            });
+            ui.vertical(|ui| {
+                let look = &mut self.glass.look;
+                card_shape(ui, t, &mut look.bio.card, &mut look.profile.corner);
+            });
+        });
     }
 
     /// Discord's avatar decoration, profile effect and nameplate: the same
@@ -1244,6 +1417,77 @@ fn card_page(ui: &mut Ui, t: &Theme, bio: &mut Bio) {
     subheading(ui, t, "On the card");
     switch(ui, t, "My Discord", "Your status, and what you are playing or listening to right now.", &mut bio.discord);
     switch(ui, t, "Clock", "The time where you are.", &mut bio.clock);
+}
+
+/// Shapes for your Discord cards to start from.
+fn card_shapes() -> [(&'static str, Card); 6] {
+    use CardPart::*;
+    let hidden = |parts: &[CardPart]| parts.iter().copied().collect();
+    let usual = Card::default();
+    [
+        ("Discord's", usual.clone()),
+        ("Middle", Card { middle: true, picture: 104.0, banner: 120.0, icons: true, hidden: hidden(&[Status]), ..usual.clone() }),
+        ("Poster", Card { width: 320.0, banner: 260.0, picture: 88.0, icons: true, ..usual.clone() }),
+        ("Short", Card { banner: 70.0, picture: 64.0, icons: true, hidden: hidden(&[Nitro, Status, Look, CopyId]), ..usual.clone() }),
+        ("Wide", Card { width: 420.0, banner: 140.0, picture: 96.0, icons: true, ..usual.clone() }),
+        ("Only the background", Card { middle: true, picture: 110.0, banner: 90.0, dark: 35.0, icons: true, hidden: hidden(&[Banner, Nitro, Status]), ..usual }),
+    ]
+}
+
+const CARD_PARTS: [(CardPart, &str); 15] = [
+    (CardPart::Banner, "Banner"),
+    (CardPart::Status, "Status"),
+    (CardPart::Chips, "Server tag and badges"),
+    (CardPart::About, "About"),
+    (CardPart::Nitro, "Nitro countdown"),
+    (CardPart::Clock, "Clock"),
+    (CardPart::Song, "Song"),
+    (CardPart::Socials, "Socials"),
+    (CardPart::Edit, "Edit Profile"),
+    (CardPart::Look, "My profile's look"),
+    (CardPart::Presence, "Online status"),
+    (CardPart::Badges, "Badges"),
+    (CardPart::Orbs, "Orbs"),
+    (CardPart::Switch, "Switch Accounts"),
+    (CardPart::CopyId, "Copy User ID"),
+];
+
+fn card_shape(ui: &mut Ui, t: &Theme, card: &mut Card, corner: &mut f32) {
+    subheading(ui, t, "Shape");
+    let shapes = card_shapes();
+    let names: Vec<(usize, &str)> = shapes.iter().enumerate().map(|(i, (name, _))| (i, *name)).collect();
+    if let Some(i) = choice(ui, t, &names, shapes.iter().position(|(_, c)| c == card).unwrap_or(usize::MAX)) {
+        *card = shapes[i].1.clone();
+    }
+    subheading(ui, t, "Size");
+    // (Sliders start at nothing: each is what is more than its least.)
+    let least = [Card::WIDTH, Card::BANNER, Card::PICTURE];
+    let mut more = [card.width - least[0][0], card.banner - least[1][0], card.picture - least[2][0]];
+    let [w, b, p] = &mut more;
+    let most = |i: usize| least[i][1] - least[i][0];
+    amounts(ui, t, &mut [
+        ("Width", w, most(0), |v| pixels(v + Card::WIDTH[0])),
+        ("Banner height", b, most(1), |v| pixels(v + Card::BANNER[0])),
+        ("Picture size", p, most(2), |v| pixels(v + Card::PICTURE[0])),
+        ("Corners", corner, model::ProfileLook::CORNER, pixels),
+        ("Darkness", &mut card.dark, 100.0, percent),
+    ]);
+    (card.width, card.banner, card.picture) = (more[0] + least[0][0], more[1] + least[1][0], more[2] + least[2][0]);
+    switch(ui, t, "Everything in the middle", "", &mut card.middle);
+    switch(ui, t, "The menu as a row of icons", "Makes the long card short. Point at an icon for its name.", &mut card.icons);
+    subheading(ui, t, "What it shows");
+    note(ui, t, "Press one to hide it or bring it back.");
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (part, name) in CARD_PARTS {
+            let on = card.shows(part);
+            let button = if on { Button::primary(name) } else { Button::secondary(name) };
+            if button.size(Size::Sm).show(ui, t).clicked() && !card.hidden.remove(&part) {
+                card.hidden.insert(part);
+            }
+        }
+    });
 }
 
 /// Where in its place a picture sits, and how near.
@@ -1362,7 +1606,9 @@ fn people_avatars(store: &crate::store::Store) -> Vec<Found> {
 /// 30-second clip fill the music fields.
 fn music_search(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &mut Vec<Ask>) {
     subheading(ui, t, "Find a song");
-    if ui.add(TextEdit::singleline(&mut desk.tune).hint_text(hint("Song or artist")).char_limit(80).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY)).changed() {
+    note(ui, t, "Type its name and pick it. Not there? Paste its link here: YouTube, Spotify, SoundCloud, Apple Music or a sound file.");
+    ui.add_space(4.0);
+    if ui.add(TextEdit::singleline(&mut desk.tune).hint_text(hint("Song or artist, or a link")).char_limit(400).margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY)).changed() {
         desk.tune_edited = Some(Instant::now());
     }
     if let Some(since) = desk.tune_edited {
@@ -1372,7 +1618,7 @@ fn music_search(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &m
             desk.tune_edited = None;
         }
     }
-    let q = desk.tune.trim().to_lowercase();
+    let q = desk.tune.trim().to_owned();
     if !q.is_empty() && desk.tune_edited.is_none() && desk.tune_asked.as_deref() != Some(&q) {
         desk.tune_asked = Some(q.clone());
         (desk.songs, desk.tune_waiting) = (Vec::new(), true);
@@ -1381,6 +1627,10 @@ fn music_search(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &m
     if desk.songs.is_empty() {
         if desk.tune_waiting {
             note(ui, t, "Searching\u{2026}");
+        } else if let Some(e) = &desk.tune_error {
+            note(ui, t, &trf("This didn't work: {error}", &[("error", e)]));
+        } else if desk.tune_asked.is_some() && !desk.tune.trim().is_empty() {
+            note(ui, t, "Nothing found. Paste the song's link in the box above.");
         }
         return;
     }
@@ -1395,14 +1645,17 @@ fn music_search(ui: &mut Ui, t: &Theme, desk: &mut Desk, bio: &mut Bio, asks: &m
             }
             ui.painter().rect_filled(r, 8.0, if hit.hovered() { t.bg_selected } else { t.bg_hover });
             let art = Rect::from_min_size(r.min + Vec2::splat(6.0), Vec2::splat(40.0));
-            if !song.art.is_empty() {
-                egui::Image::new(song.art.clone()).rounding(6.0).paint_at(ui, art);
-            } else {
-                ui.painter().rect_filled(art, 6.0, Color32::from_rgb(40, 40, 48));
+            if !media(ui, art, Rounding::same(6.0), &song.art, Bio::MIDDLE, false) {
+                plain(ui, art, 6.0, Color32::from_rgb(40, 40, 48));
+                ui.painter().text(art.center(), Align2::CENTER_CENTER, "\u{266a}", FontId::proportional(16.0), white(180));
             }
             let x = art.right() + 10.0;
-            let title = line(ui, &song.title, bold_font(13.5), t.header_primary, r.right() - x - 10.0);
-            let artist = line(ui, &song.artist, FontId::proportional(11.5), t.text_muted, r.right() - x - 10.0);
+            // (A page's song can't be played here: only its site may.)
+            let (glyph, says) = if plays_here(&song.preview) { (icon::PLAY, "Plays here") } else { (icon::LINK, "Opens in your browser") };
+            let end = ui.painter().text(r.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, tr(says), FontId::proportional(11.5), t.text_muted).left() - 16.0;
+            ui.painter().text(pos2(end, r.center().y), Align2::LEFT_CENTER, glyph, icon_font(11.0), t.text_muted);
+            let title = line(ui, &song.title, bold_font(13.5), t.header_primary, end - x - 10.0);
+            let artist = line(ui, &song.artist, FontId::proportional(11.5), t.text_muted, end - x - 10.0);
             ui.painter().galley(pos2(x, r.center().y - title.size().y), title, t.header_primary);
             ui.painter().galley(pos2(x, r.center().y + 1.0), artist, t.text_muted);
             if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1787,6 +2040,27 @@ mod tests {
         assert_eq!(part(vec2(100.0, 100.0), vec2(100.0, 200.0), [50.0, 100.0, 100.0]).bottom(), 1.0);
         // Twice as near: half as much of it.
         assert_eq!(part(vec2(100.0, 100.0), vec2(100.0, 100.0), [0.0, 0.0, 200.0]), Rect::from_min_size(Pos2::ZERO, vec2(0.5, 0.5)));
+    }
+
+    #[test]
+    fn the_shapes_to_start_from_are_within_limits() {
+        for (name, card) in card_shapes() {
+            let kept = model::Look { bio: Bio { card: card.clone(), ..Bio::default() }, ..model::Look::default() };
+            assert_eq!(model::Look::from_json(&kept.to_json()).bio.card, card, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_films_bars_are_cut_off() {
+        let picture = |w: usize, h: usize, lit: &dyn Fn(usize, usize) -> bool| egui::ColorImage { size: [w, h], pixels: (0..w * h).map(|i| if lit(i % w, i / w) { Color32::from_gray(120) } else { Color32::from_gray(6) }).collect() };
+        let bars = |lit: &dyn Fn(usize, usize) -> bool| black_bars(&picture(200, 100, lit));
+        let film = bars(&|_, y| (13..87).contains(&y)).unwrap();
+        assert!(film.x == 0.0 && (film.y - 0.14).abs() < 0.001, "{film:?}");
+        let tall = bars(&|x, _| (60..140).contains(&x)).unwrap();
+        assert!(tall.y == 0.0 && (tall.x - 0.305).abs() < 0.001, "{tall:?}");
+        assert_eq!(bars(&|_, y| y >= 30), Some(Vec2::ZERO), "a night sky stays");
+        assert_eq!(bars(&|_, _| true), Some(Vec2::ZERO));
+        assert_eq!(bars(&|_, _| false), None, "a clip that starts black says nothing yet");
     }
 
     #[test]

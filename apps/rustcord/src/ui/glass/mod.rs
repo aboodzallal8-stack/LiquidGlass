@@ -502,6 +502,7 @@ impl RustCord {
     pub(crate) fn glass_tick(&mut self, ctx: &egui::Context) {
         self.wear_effects();
         self.wear_name();
+        self.glass_card_act(ctx);
         self.glass_look_for_updates();
         let Some(entry) = self.glass_index().map(|i| &self.rencord.entries()[i]) else { return };
         // (Changed elsewhere too: a plugin profile, a restored backup.)
