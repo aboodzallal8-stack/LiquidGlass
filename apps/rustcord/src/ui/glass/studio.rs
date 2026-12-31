@@ -1578,7 +1578,7 @@ fn open_ui(ui: &mut Ui, t: &Theme, studio: &mut Studio, set: &Set, wear: &mut Op
             let (rect, _) = ui.allocate_exact_size(vec2(300.0, 232.0), Sense::hover());
             let look = model::ProfileLook { colors: model::CardColors::Own, own: [palette[1], palette[2]], ..model::ProfileLook::default() };
             let pair = super::card_colors(&look, None).map(|c| c.map(rgb));
-            ui.painter().add(super::card(ui.ctx(), rect, 16.0.into(), &look, pair, t.surface_high));
+            ui.painter().add(super::card(ui.ctx(), rect, 16.0.into(), &look, pair, t.surface_high, None));
             let top = rect.shrink(2.0).with_max_y(rect.top() + 106.0);
             let corners = egui::Rounding { nw: 14.0, ne: 14.0, sw: 0.0, se: 0.0 };
             match banner {

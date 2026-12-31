@@ -853,11 +853,20 @@ impl RustCord {
         crate::palette::get_scheme(&avatar_uri(who))
     }
 
+    /// What the Profile Builder puts on this person's cards: yours only.
+    fn own_bio(&self, user: Id) -> Option<rencord::plugins::liquid_glass::Bio> {
+        (Some(user) == self.store.me_id()).then(super::glass::own_bio).flatten()
+    }
+
     /// The card as LiquidGlass draws it, where it does.
     fn glass_card(&self, ctx: &egui::Context, rect: Rect, user: Id, guild: Option<Id>, rounding: Option<Rounding>) -> Option<egui::Shape> {
-        let look = self.glass_profile(user)?;
+        let look = self.glass_profile(user);
+        let rounding = rounding.unwrap_or(Rounding::same(look.as_ref().map_or(8.0, |l| l.corner)));
+        let shade = if self.card_text_theme(user, guild).light { [150, 200].map(Color32::from_white_alpha) } else { [80, 185].map(Color32::from_black_alpha) };
+        let picture = self.own_bio(user).and_then(|bio| super::glass::bio::card_behind(ctx, rect, rounding, &bio, shade));
+        let Some(look) = look else { return picture };
         let colors = self.theme_raw(user, guild).map(|(a, b)| [a, b]);
-        Some(super::glass::card(ctx, rect, rounding.unwrap_or(Rounding::same(look.corner)), &look, colors, self.theme.surface_high))
+        Some(super::glass::card(ctx, rect, rounding, &look, colors, self.theme.surface_high, picture))
     }
 
     /// The raw (undimmed) theme colours: (primary, accent).
@@ -1360,6 +1369,10 @@ impl RustCord {
         if let Some(style) = member.as_ref().and_then(|m| m.display_name_styles.clone()).or_else(|| self.store.member_style(guild, user.id).cloned()) {
             user.display_name_styles = Some(style);
         }
+        let builder = self.own_bio(user.id);
+        if let Some(style) = builder.as_ref().filter(|_| edit.is_none()).and_then(super::glass::bio::name_style) {
+            user.display_name_styles = Some(style);
+        }
 
         ui.set_width(w);
         // Banner.
@@ -1391,6 +1404,8 @@ impl RustCord {
             .or_else(|| avatar_palette(ui.ctx(), &user))
             .unwrap_or(Color32::from_rgb(0x1e, 0x1f, 0x22));
         match self.theme_raw(user.id, guild).filter(|_| glass.is_some()) {
+            // (No banner: the builder's background goes on up there.)
+            _ if builder.as_ref().is_some_and(|b| !b.background.trim().is_empty()) => {}
             Some((a, b)) => drop(ui.painter().add(super::glass::banner(banner, top, [a, b].map(|c| c.lerp_to_gamma(Color32::WHITE, 0.14))))),
             None => drop(ui.painter().rect_filled(banner, top, banner_color)),
         }
@@ -1402,8 +1417,12 @@ impl RustCord {
                 self.banner_with_usrbg(user.id, nitro)
             }
         };
-        if let Some(url) = &banner_url {
-            super::paint_cover(ui, banner, &super::anim(url), top);
+        // (The builder's, until you try on another in the editor.)
+        let built = builder.as_ref().filter(|_| edit.as_ref().is_none_or(|e| e.draft.banner.is_none()));
+        if !built.is_some_and(|b| super::glass::bio::media(ui, banner, top, &b.banner, b.banner_at, false)) {
+            if let Some(url) = &banner_url {
+                super::paint_cover(ui, banner, &super::anim(url), top);
+            }
         }
         // Rencord's ViewProfilePicture: the avatar and the banner at full size.
         if edit.is_none() && self.rencord.enabled(rencord::plugins::view_profile_picture::ID).is_some() {
@@ -2048,7 +2067,7 @@ impl RustCord {
                         }
                     });
                 });
-            } else if let Some(bio) = profile.and_then(|p| p.bio()).filter(|_| !crate::streamer::hides_personal()) {
+            } else if let Some(bio) = builder.as_ref().map(|b| b.about.trim()).filter(|a| !a.is_empty()).or_else(|| profile.and_then(|p| p.bio())).filter(|_| !crate::streamer::hides_personal()) {
                 // (Streamer Mode hides bios, as Discord's cards and profiles do.)
                 if expandable {
                     // Three lines, then "View Full Bio" (the full profile).
@@ -3717,7 +3736,13 @@ impl RustCord {
             // 60 % overlay at 80 % strength, 20 % from 300 px down) with the
             // banner faintly behind it.
             ui.painter().add(egui::Shape::Rect(POPOUT_SHADOW.as_shape(modal, Rounding::same(corner))));
+            // (With LiquidGlass one pane, or your own background: the gradient's
+            // two halves would each be a pane, with a hard line between them.)
+            let shade = [90, 140].map(Color32::from_black_alpha);
+            let own = self.own_bio(user.id).and_then(|bio| super::glass::bio::card_behind(ctx, modal, Rounding::same(corner), &bio, shade));
             match self.theme_colors(user.id, guild) {
+                _ if own.is_some() => ui.painter().extend(own.clone()),
+                _ if super::glass::active() => drop(ui.painter().rect_filled(modal, corner, t.bg_primary)),
                 Some((primary, secondary)) => {
                     let dark = theme::draws_dark(primary, self.theme.light);
                     let base = theme::modal_background(primary, secondary, dark);
@@ -3766,7 +3791,7 @@ impl RustCord {
             let unclipped = ui.painter().with_clip_rect(screen);
             unclipped.extend(around.back);
             ui.painter().with_clip_rect(modal).add(Shadow { offset: vec2(0.0, 4.0), blur: 8.0, spread: 0.0, color: Color32::from_black_alpha(41) }.as_shape(left, card_top));
-            if self.card_theme(user.id, guild).is_none() {
+            if self.card_theme(user.id, guild).is_none() && own.is_none() {
                 ui.painter().rect(left, card_top, t.surface_high, Stroke::new(1.0_f32, overlay(0.04)));
             }
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(left).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -3793,8 +3818,11 @@ impl RustCord {
                 // fill): down to the window's edge however little is in it.
                 let rect = card.response.rect;
                 let rect = rect.with_max_y(rect.bottom().max(left.bottom()));
-                if self.card_theme(user.id, guild).is_some() {
-                    let top = Rounding { nw: 16.0, ne: 16.0, sw: 0.0, se: 0.0 };
+                let top = Rounding { nw: 16.0, ne: 16.0, sw: 0.0, se: 0.0 };
+                if own.is_some() {
+                    // (The window has the picture: the card is a darker pane on it.)
+                    ui.painter().set(slot, super::glass::blend(rect, top, [80, 110].map(Color32::from_black_alpha), vec2(0.0, 1.0)));
+                } else if self.card_theme(user.id, guild).is_some() {
                     ui.painter().set(slot, self.card_shapes(ui.ctx(), rect, user.id, guild, top, 0.0, FULL_BANNER_H));
                 }
                 // (Over the column itself: it stays put while the card scrolls.)
@@ -4107,7 +4135,7 @@ impl RustCord {
         let rounding = Rounding::same(16.0);
         let fill = match self.card_theme(me, guild) {
             Some(_) => self.card_shapes(ui.ctx(), rect, me, guild, rounding, 0.0, FULL_BANNER_H),
-            None => egui::Shape::rect_filled(rect, rounding, self.theme.surface_high),
+            None => self.glass_card(ui.ctx(), rect, me, guild, Some(rounding)).unwrap_or_else(|| egui::Shape::rect_filled(rect, rounding, self.theme.surface_high)),
         };
         ui.painter().set(slot, fill);
         if let Some(sku) = effect {

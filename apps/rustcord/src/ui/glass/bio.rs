@@ -17,7 +17,7 @@ use crate::ui::person_look::{self, SCHEME};
 use crate::ui::Plate;
 use crate::ui::settings::note;
 use discord::model::{AvatarDecoration, Collectibles, DisplayNameStyle, Gif, Id as Sku, Nameplate, User};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Id, Key, Margin, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextEdit, Ui, Vec2};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Id, Key, Margin, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, TextEdit, Ui, Vec2};
 use egui::epaint::RectShape;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -369,28 +369,35 @@ fn part(rect: Vec2, size: Vec2, at: [f32; 3]) -> Rect {
 
 /// A picture, GIF or clip over all of `rect`, moving if it does. `fade`: it
 /// melts away towards the bottom. False while there is nothing to show.
-fn media(ui: &Ui, rect: Rect, rounding: Rounding, url: &str, at: [f32; 3], fade: bool) -> bool {
+pub(in crate::ui) fn media(ui: &Ui, rect: Rect, rounding: Rounding, url: &str, at: [f32; 3], fade: bool) -> bool {
+    let shapes = media_shapes(ui.ctx(), rect, rounding, url, at, fade);
+    let there = !shapes.is_empty();
+    ui.painter().extend(shapes);
+    there
+}
+
+/// What [`media`] draws: nothing while there is nothing to show.
+fn media_shapes(ctx: &egui::Context, rect: Rect, rounding: Rounding, url: &str, at: [f32; 3], fade: bool) -> Vec<Shape> {
     let url = url.trim();
     if !url.starts_with("https://") && !url.starts_with(SCHEME) {
-        return false;
+        return Vec::new();
     }
     let kind = ending(url);
     let clip = kind == "mp4";
-    let frame = matches!(kind.as_str(), "gif" | "mp4" | "webp").then(|| crate::video::frame_uri(&crate::video::effect_key(url, rect.width() * ui.ctx().pixels_per_point()), crate::ui::animating())).flatten();
-    let Some(uri) = frame.or_else(|| (!clip).then(|| url.to_owned())) else { return false };
-    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri).load_for_size(ui.ctx(), rect.size()) else { return false };
+    let frame = matches!(kind.as_str(), "gif" | "mp4" | "webp").then(|| crate::video::frame_uri(&crate::video::effect_key(url, rect.width() * ctx.pixels_per_point()), crate::ui::animating())).flatten();
+    let Some(uri) = frame.or_else(|| (!clip).then(|| url.to_owned())) else { return Vec::new() };
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri).load_for_size(ctx, rect.size()) else { return Vec::new() };
     let uv = part(rect.size(), texture.size, at);
     let slice = |r: Rect, rounding: Rounding, alpha: f32| {
         let y = |v: f32| uv.top() + uv.height() * (v - rect.top()) / rect.height();
         let uv = Rect::from_min_max(pos2(uv.left(), y(r.top())), pos2(uv.right(), y(r.bottom())));
-        ui.painter().add(RectShape { fill_texture_id: texture.id, uv, ..RectShape::filled(r, rounding, Color32::WHITE.gamma_multiply(alpha)) });
+        Shape::from(RectShape { fill_texture_id: texture.id, uv, ..RectShape::filled(r, rounding, Color32::WHITE.gamma_multiply(alpha)) })
     };
     if !fade {
-        slice(rect, rounding, 1.0);
-        return true;
+        return vec![slice(rect, rounding, 1.0)];
     }
     let solid = rect.top() + (rect.height() * 0.4).floor();
-    slice(rect.with_max_y(solid + 1.0), Rounding { sw: 0.0, se: 0.0, ..rounding }, 1.0);
+    let top = slice(rect.with_max_y(solid + 1.0), Rounding { sw: 0.0, se: 0.0, ..rounding }, 1.0);
     let mut mesh = egui::Mesh::with_texture(texture.id);
     let v = uv.top() + uv.height() * (solid - rect.top()) / rect.height();
     for (y, v, alpha) in [(solid, v, 1.0), (rect.bottom(), uv.bottom(), 0.0)] {
@@ -399,8 +406,28 @@ fn media(ui: &Ui, rect: Rect, rounding: Rounding, url: &str, at: [f32; 3], fade:
         }
     }
     mesh.indices.extend([0, 1, 2, 1, 3, 2]);
-    ui.painter().add(egui::Shape::mesh(mesh));
-    true
+    vec![top, Shape::mesh(mesh)]
+}
+
+/// The background picked in the builder with what falls over it, behind one of
+/// your Discord cards; `shade`: over it at the top and the bottom, for the text
+/// on it. None without one.
+pub(in crate::ui) fn card_behind(ctx: &egui::Context, rect: Rect, rounding: Rounding, bio: &Bio, shade: [Color32; 2]) -> Option<Shape> {
+    let mut shapes = media_shapes(ctx, rect, rounding, &bio.background, bio.background_at, false);
+    if shapes.is_empty() {
+        return None;
+    }
+    // (Not a plain rectangle: that would turn to glass and hide the picture.)
+    shapes.push(super::blend(rect, rounding, shade, vec2(0.0, 1.0)));
+    shapes.extend(weather(ctx, rect, bio.effect));
+    Some(Shape::Vec(shapes))
+}
+
+/// Your name as the builder has it, once anything of it was changed there.
+pub(in crate::ui) fn name_style(bio: &Bio) -> Option<DisplayNameStyle> {
+    let new = Bio::default();
+    let changed = !bio.display.trim().is_empty() || (bio.font, bio.name_effect, bio.accent) != (new.font, new.name_effect, new.accent);
+    changed.then(|| DisplayNameStyle { font_id: bio.font, effect_id: bio.name_effect, colors: name_colors(bio) })
 }
 
 /// `fill` as it is. (LiquidGlass makes glass of rectangles, which shows what
@@ -505,34 +532,40 @@ fn shown<'a>(bio: &'a Bio, me: Option<&'a User>, custom: &'a [model::CustomBadge
 
 /// The background and what moves over it.
 fn behind(ui: &Ui, rect: Rect, rounding: Rounding, bio: &Bio) {
-    let p = ui.painter();
     plain(ui, rect, rounding.nw, rgb(bio.accent2));
     if media(ui, rect, rounding, &bio.background, bio.background_at, false) {
         plain(ui, rect, rounding.nw, Color32::from_black_alpha(70));
     }
-    if bio.effect == BioEffect::None {
-        return;
+    ui.painter().extend(weather(ui.ctx(), rect, bio.effect));
+}
+
+/// Snow, rain or stars over `rect`, never past its edges.
+fn weather(ctx: &egui::Context, rect: Rect, effect: BioEffect) -> Vec<Shape> {
+    let mut shapes = Vec::new();
+    if effect == BioEffect::None {
+        return shapes;
     }
-    let time = if crate::ui::may_animate() { ui.input(|i| i.time) as f32 } else { 0.0 };
+    let time = if crate::ui::may_animate() { ctx.input(|i| i.time) as f32 } else { 0.0 };
     // (From its number alone: nothing to keep between frames.)
     let of = |i: usize, k: u32| ((i as u32).wrapping_mul(2_654_435_761).wrapping_add(k.wrapping_mul(0x9e37_79b9)).rotate_left(k * 7 + 5).wrapping_mul(0x85eb_ca6b) >> 8) as f32 / 16_777_216.0;
-    let clip = p.with_clip_rect(rect.intersect(ui.clip_rect()));
     let seen = |a: f32| Color32::WHITE.gamma_multiply(a);
     for i in 0..(rect.area() / 4200.0).clamp(30.0, 220.0) as usize {
         let (x, y, z) = (of(i, 1), of(i, 2), of(i, 3));
         let at = |x: f32, y: f32| rect.min + vec2(x.rem_euclid(1.0) * rect.width(), y.rem_euclid(1.0) * rect.height());
-        match bio.effect {
-            BioEffect::Snow => drop(clip.circle_filled(at(x + (time * 0.4 + z * 9.0).sin() * 0.012, y + time * (0.03 + z * 0.05)), 1.0 + z * 1.8, seen(0.35 + z * 0.5))),
+        shapes.push(match effect {
+            BioEffect::Snow => Shape::circle_filled(at(x + (time * 0.4 + z * 9.0).sin() * 0.012, y + time * (0.03 + z * 0.05)), 1.0 + z * 1.8, seen(0.35 + z * 0.5)),
             BioEffect::Rain => {
                 let from = at(x, y + time * (0.9 + z * 0.7));
-                clip.line_segment([from, from + vec2(-1.0, 9.0 + z * 9.0)], Stroke::new(1.0_f32, seen(0.16 + z * 0.22)));
+                Shape::line_segment([from, from + vec2(-1.0, 9.0 + z * 9.0)], Stroke::new(1.0_f32, seen(0.16 + z * 0.22)))
             }
-            _ => drop(clip.circle_filled(at(x, y), 0.6 + z * 1.3, seen(0.15 + 0.75 * (0.5 + 0.5 * (time * (0.6 + z * 1.6) + x * 40.0).sin())))),
-        }
+            _ => Shape::circle_filled(at(x, y), 0.6 + z * 1.3, seen(0.15 + 0.75 * (0.5 + 0.5 * (time * (0.6 + z * 1.6) + x * 40.0).sin()))),
+        });
     }
+    shapes.retain(|s| rect.contains_rect(s.visual_bounding_rect()));
     if crate::ui::may_animate() {
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        ctx.request_repaint_after(Duration::from_millis(33));
     }
+    shapes
 }
 
 /// A glass panel of the profile, its edge alight.
@@ -972,8 +1005,10 @@ impl RustCord {
             desk.find.clear();
         }
         ui.add_space(6.0);
-        let desc = "Your picture, name, frame, effect, nameplate and badges go on your real profile everywhere in RustCord. Only you see them.";
-        if switch(ui, t, "Show this on my Discord profile", desc, &mut self.glass.look.bio.mirror) {
+        let desc = "Your picture, banner, background, name, frame, effect, nameplate and badges go on your own cards everywhere in RustCord. Only you see them.";
+        let mut shown = !self.glass.look.bio.apart;
+        if switch(ui, t, "Show this on my Discord profile", desc, &mut shown) {
+            self.glass.look.bio.apart = !shown;
             self.glass.touched();
         }
         ui.add_space(6.0);
@@ -1105,7 +1140,7 @@ impl RustCord {
             self.shop = None;
             self.backend.send(Command::FetchShop);
         }
-        note(ui, t, "Around your picture, over your card, behind your name \u{2014} Discord's cosmetics, worn here only. Only you see them.");
+        note(ui, t, "Around your picture, over your card, behind your name \u{2014} Discord's cosmetics. Only you see them.");
         ui.add_space(6.0);
         let me = self.store.me.clone();
         let (changed, _) = super::effects::page(ui, t, &mut self.glass.look.bio.effects, &self.shop, me.as_ref());
@@ -1752,6 +1787,16 @@ mod tests {
         assert_eq!(part(vec2(100.0, 100.0), vec2(100.0, 200.0), [50.0, 100.0, 100.0]).bottom(), 1.0);
         // Twice as near: half as much of it.
         assert_eq!(part(vec2(100.0, 100.0), vec2(100.0, 100.0), [0.0, 0.0, 200.0]), Rect::from_min_size(Pos2::ZERO, vec2(0.5, 0.5)));
+    }
+
+    #[test]
+    fn what_falls_stays_on_the_card() {
+        let card = Rect::from_min_size(pos2(40.0, 30.0), vec2(300.0, 500.0));
+        for effect in [BioEffect::Snow, BioEffect::Rain, BioEffect::Stars] {
+            let shapes = weather(&egui::Context::default(), card, effect);
+            assert!(shapes.len() > 10 && shapes.iter().all(|s| card.contains_rect(s.visual_bounding_rect())), "{effect:?}");
+        }
+        assert!(weather(&egui::Context::default(), card, BioEffect::None).is_empty());
     }
 
     #[test]

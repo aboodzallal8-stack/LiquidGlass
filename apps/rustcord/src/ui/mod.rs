@@ -3034,7 +3034,11 @@ pub fn paint_avatar(ui: &Ui, rect: Rect, url: Option<String>, name: &str) {
 /// The same with corners `r` round.
 pub fn paint_avatar_round(ui: &Ui, rect: Rect, r: f32, url: Option<String>, name: &str) {
     match url {
-        Some(url) => egui::Image::new(url).texture_options(SMOOTH).rounding(r).paint_at(ui, rect),
+        Some(url) => {
+            // (A GIF of your own, from the Profile Builder: Discord's come with a size.)
+            let url = if url.ends_with(".gif") { anim(&url) } else { url };
+            egui::Image::new(url).texture_options(SMOOTH).rounding(r).paint_at(ui, rect);
+        }
         None => {
             ui.painter().rect_filled(rect, r, color_for(name));
             let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();

@@ -115,20 +115,32 @@ fn put(e: &mut Effects, kind: Kind, thing: Option<&Thing>) {
 impl RustCord {
     /// What was picked, on you wherever you are drawn.
     pub(super) fn wear_effects(&self) {
-        let bio = &self.glass.look.bio;
-        // The builder's cosmetics take over your real profile when you mirror it.
-        let e = if bio.mirror { &bio.effects } else { &self.glass.look.profile.effects };
-        let worn = if super::active() { Worn { decoration: e.decoration.clone(), plate: e.plate.clone(), palette: e.palette.clone(), effect: Sku(e.effect) } } else { Worn::default() };
+        let (bio, own) = (&self.glass.look.bio, &self.glass.look.profile.effects);
+        let worn = if super::active() {
+            // The builder's go first, each where one was picked there.
+            let e = if bio.apart { own } else { &bio.effects };
+            let plate = if e.plate.is_empty() { own } else { e };
+            Worn {
+                decoration: if e.decoration.is_empty() { own } else { e }.decoration.clone(),
+                plate: plate.plate.clone(),
+                palette: plate.palette.clone(),
+                effect: Sku(if e.effect == 0 { own.effect } else { e.effect }),
+            }
+        } else {
+            Worn::default()
+        };
         discord::looks::wear(self.store.me_id().unwrap_or_default(), &worn);
     }
 
-    /// Your name and picture from the builder, on your real profile everywhere,
-    /// when it is mirrored. Re-applied only when something of it changes.
-    pub(super) fn apply_mirror(&self, on: bool) {
+    /// Your name and picture from the builder, wherever you are drawn. Every
+    /// frame: who you are is only known some time after the look is.
+    pub(super) fn wear_name(&self) {
         let bio = &self.glass.look.bio;
-        let x = (on && bio.mirror).then(|| self.store.me_id()).flatten().map(|me| {
+        let x = (super::active() && !bio.apart).then(|| self.store.me_id()).flatten().map(|me| {
             let name = Some(bio.display.trim().to_owned()).filter(|s| !s.is_empty());
-            let pic = Some(bio.avatar.trim().to_owned()).filter(|s| s.starts_with("https://") || s.starts_with(crate::ui::person_look::SCHEME));
+            let pic = Some(bio.avatar.trim().to_owned()).filter(|s| s.starts_with("https://") || s.starts_with(crate::ui::person_look::SCHEME))
+                // (Small pictures of people are never clips.)
+                .filter(|s| super::net::ending(s) != "mp4");
             (me.0, name, None, pic)
         });
         if crate::ui::person_look::set_self_override(x) {
@@ -209,7 +221,7 @@ fn grid(ui: &mut Ui, t: &Theme, e: &mut Effects, kind: Kind, all: &[Thing], me: 
                         let model = User { avatar_decoration_data: Some(AvatarDecoration { asset: thing.asset.into(), sku_id: None }), ..User::default() };
                         let round = Rect::from_center_size(inside.center(), vec2(54.0, 54.0));
                         if let Some(me) = me {
-                            egui::Image::new(me.avatar_or_default(80)).rounding(27.0).paint_at(ui, round);
+                            crate::ui::paint_avatar_round(ui, round, 27.0, Some(me.avatar_or_default(80)), "");
                         }
                         if let Some(uri) = crate::ui::decoration_uri(&model, r.hovered()) {
                             egui::Image::new(uri).paint_at(ui, round.expand(54.0 * 0.1));

@@ -571,7 +571,7 @@ fn card_preview(ui: &mut Ui, t: &Theme, look: &ProfileLook, me: Option<&discord:
     let worn: Vec<&badges::Badge> = badges::ALL.iter().filter(|b| look.badges.contains(b.id)).collect();
     // (Its two colours, as `card_colors` would take them from the picture itself.)
     let colors = super::card_colors(look, picture).map(|c| c.map(rgb));
-    ui.painter().add(super::card(ui.ctx(), rect, look.corner.into(), look, colors, t.surface_high));
+    ui.painter().add(super::card(ui.ctx(), rect, look.corner.into(), look, colors, t.surface_high, None));
     let top = rect.shrink(2.0).with_max_y(rect.top() + 52.0);
     let corner = (look.corner - 2.0).max(0.0);
     let bright = colors.unwrap_or([t.accent, t.accent]).map(|c| c.lerp_to_gamma(Color32::WHITE, 0.14));

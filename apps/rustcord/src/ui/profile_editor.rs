@@ -108,7 +108,7 @@ pub struct Draft {
     theme: Option<[u32; 2]>,
     style: Option<DisplayNameStyle>,
     avatar: Change<Picture>,
-    banner: Change<Picture>,
+    pub(super) banner: Change<Picture>,
     decoration: Option<Cosmetic>,
     effect: Option<Cosmetic>,
     nameplate: Option<Cosmetic>,
@@ -554,7 +554,7 @@ const EFFECTS: &[(u32, &str)] = &[(1, "Solid"), (2, "Gradient"), (3, "Neon"), (4
 
 impl RustCord {
     /// Open User Settings → Profiles on your main profile or a server's.
-    pub(super) fn open_profile_editor(&mut self, guild: Option<Id>) {
+    pub(crate) fn open_profile_editor(&mut self, guild: Option<Id>) {
         self.settings_open = true;
         self.settings_tab = crate::app::SettingsTab::Profiles;
         self.choose_profile(guild);

@@ -690,7 +690,6 @@ pub enum BioEffect {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bio {
-    pub on: bool,
     pub username: String,
     pub display: String,
     pub about: String,
@@ -709,8 +708,8 @@ pub struct Bio {
     pub accent2: Rgb,
     /// Discord's avatar decoration, profile effect and nameplate (only you see them).
     pub effects: Effects,
-    /// Wear this profile on your real Discord everywhere in RustCord, not only here.
-    pub mirror: bool,
+    /// Keep this profile in the builder: your Discord cards stay as they are.
+    pub apart: bool,
     /// Discord's badges beside the name, by their ids.
     pub badges: BTreeSet<String>,
     /// Where you are, as you like to say it.
@@ -767,7 +766,6 @@ impl Bio {
 impl Default for Bio {
     fn default() -> Self {
         Self {
-            on: false,
             username: String::new(),
             display: String::new(),
             about: String::new(),
@@ -782,7 +780,7 @@ impl Default for Bio {
             accent: [255, 255, 255],
             accent2: [14, 14, 18],
             effects: Effects::default(),
-            mirror: false,
+            apart: false,
             badges: BTreeSet::new(),
             place: String::new(),
             discord: true,
@@ -1760,6 +1758,14 @@ mod tests {
             assert_eq!(Look::from_json(&look.to_json()), look, "{name}");
             assert_eq!(Look::from_text(&format!("try `{}` it's great", look.to_text())), Some(look), "{name}");
         }
+    }
+
+    #[test]
+    fn a_built_profile_shows_on_your_cards_unless_kept_apart() {
+        // (As 3.2 saved it, with a switch that was off by itself.)
+        let old = Look::from_json(r#"{"bio":{"on":false,"mirror":false,"background":"https://a/x.gif"}}"#).bio;
+        assert_eq!((old.apart, old.background.as_str()), (false, "https://a/x.gif"));
+        assert!(Look::from_json(r#"{"bio":{"apart":true}}"#).bio.apart);
     }
 
     #[test]

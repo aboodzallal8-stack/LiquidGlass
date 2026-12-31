@@ -3876,6 +3876,11 @@ impl RustCord {
                 self.open_glass_bio(&ctx);
                 return;
             }
+            // User Settings → Profiles (screenshot aid).
+            "profiles" => {
+                self.open_profile_editor(None);
+                return;
+            }
             // The Request Log window, recording for this run (not saved).
             "request-log" => {
                 self.prefs.experiments.request_log = true;

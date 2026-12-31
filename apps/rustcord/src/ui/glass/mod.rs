@@ -293,6 +293,11 @@ pub fn profile(mine: bool) -> Option<ProfileLook> {
     active().then(|| STATE.with_borrow(|s| s.look.profile.clone())).filter(|p| p.on && (mine || p.everyone))
 }
 
+/// What the Profile Builder puts on your own cards.
+pub fn own_bio() -> Option<model::Bio> {
+    active().then(|| STATE.with_borrow(|s| s.look.bio.clone())).filter(|b| !b.apart)
+}
+
 /// Mentions in colours of their own.
 pub fn mentions() -> Option<model::Mentions> {
     active().then(|| STATE.with_borrow(|s| s.look.mentions)).filter(|m| m.on)
@@ -312,7 +317,7 @@ pub fn card_colors(look: &ProfileLook, picture: Option<[model::Rgb; 4]>) -> Opti
 }
 
 /// `rect` with two colours, one passing into the other along `dir`.
-fn blend(rect: Rect, rounding: Rounding, [a, b]: [Color32; 2], dir: Vec2) -> Shape {
+pub(super) fn blend(rect: Rect, rounding: Rounding, [a, b]: [Color32; 2], dir: Vec2) -> Shape {
     let mut path = Vec::new();
     egui::epaint::tessellator::path::rounded_rectangle(&mut path, rect, rounding);
     let half = (rect.width() * dir.x.abs() + rect.height() * dir.y.abs()).max(1.0) / 2.0;
@@ -342,10 +347,12 @@ pub fn banner(rect: Rect, rounding: Rounding, [a, b]: [Color32; 2]) -> Shape {
 }
 
 /// A profile card: glass, the colours over it, what falls, and its frame.
-pub fn card(ctx: &egui::Context, rect: Rect, rounding: Rounding, look: &ProfileLook, colors: Option<[Color32; 2]>, surface: Color32) -> Shape {
+pub fn card(ctx: &egui::Context, rect: Rect, rounding: Rounding, look: &ProfileLook, colors: Option<[Color32; 2]>, surface: Color32, picture: Option<Shape>) -> Shape {
     mark(rect, Part::Profiles, Pulse::Still, 0.0);
     let mut shapes = vec![Shape::rect_filled(rect, rounding, surface)];
-    if let Some([a, b]) = colors {
+    if let Some(picture) = picture {
+        shapes.push(picture);
+    } else if let Some([a, b]) = colors {
         let k = look.strength / 100.0;
         shapes.push(blend(rect.shrink(0.5), rounding, [a.gamma_multiply(k), b.gamma_multiply(k * 0.85)], vec2(0.25, 0.97)));
     }
@@ -494,6 +501,7 @@ impl RustCord {
     /// Before a frame is drawn: the plugin's switch and look as they are now.
     pub(crate) fn glass_tick(&mut self, ctx: &egui::Context) {
         self.wear_effects();
+        self.wear_name();
         self.glass_look_for_updates();
         let Some(entry) = self.glass_index().map(|i| &self.rencord.entries()[i]) else { return };
         // (Changed elsewhere too: a plugin profile, a restored backup.)
@@ -532,13 +540,12 @@ impl RustCord {
             let look = &self.glass.shown();
             STATE.with_borrow_mut(|s| {
                 s.look = look.clone();
-                // Badges you wear only for yourself: the builder's when it is mirrored.
-                if look.bio.mirror {
+                // Badges you wear only for yourself: the builder's too.
+                if !look.bio.apart {
                     s.look.profile.badges.extend(look.bio.badges.iter().cloned());
                 }
                 s.parts = Part::ALL.into_iter().map(|p| (p, look.own(p))).collect();
             });
-            self.apply_mirror(on);
             motion::set_speed(if on { look.speed / 100.0 } else { 1.0 });
             super::speaking_ring::glass(on.then(|| rgb(look.speaking)), look.speaks != Speaks::Nothing);
             load_own(ctx, look);
