@@ -344,7 +344,7 @@ pub(super) fn wallhaven(words: &str, wide: bool, colour: Option<Rgb>, page: u8) 
     let (colour, page) = (near.map_or(String::new(), |c| format!("{c:06x}")), page.to_string());
     // (For a style the best liked; for a name what is most about it.)
     let sorting = if colour.is_empty() && !SHELVES.iter().any(|s| s.2 == words) { "relevance" } else { "favorites" };
-    let ask = [("q", words), ("categories", "110"), ("purity", "100"), ("ratios", if wide { "16x9" } else { "portrait" }), ("sorting", sorting), ("page", &page), ("colors", &colour)];
+    let ask = [("q", words), ("categories", "110"), ("purity", "100"), ("ratios", if wide { "16x9" } else { "portrait" }), ("atleast", if wide { "1920x1080" } else { "" }), ("sorting", sorting), ("page", &page), ("colors", &colour)];
     reqwest::Url::parse_with_params("https://wallhaven.cc/api/v1/search", ask.into_iter().filter(|a| !a.1.is_empty())).ok().map(Into::into)
 }
 

@@ -29,7 +29,12 @@ enum AccountRow {
     Orbs,
     Switch,
     CopyId,
+    /// One of [`STATUSES`], or Quiet Mode after them.
+    Set(u8),
 }
+
+/// The statuses everybody sees you with.
+const STATUSES: [&str; 4] = ["online", "idle", "dnd", "invisible"];
 
 /// One of them as it was drawn: where its flyout goes, and what the pointer did.
 struct RowSeen {
@@ -1505,18 +1510,21 @@ impl RustCord {
             CardKind::Popout => slot.min + vec2(16.0, 61.0),
         };
         let av = Rect::from_min_size(av_min, vec2(av_size, av_size));
+        // Your picture jumps into place as your account card rises.
+        let jump = if kind == CardKind::Account && super::glass::active() { 0.4 + 0.6 * motion::progress(ui.ctx(), egui::Id::new("account_rise"), motion::Spring::new(170.0, 12.0)) } else { 1.0 };
+        let face = Rect::from_center_size(av.center(), av.size() * jump);
         let av_corner = av_size / 2.0 * glass.as_ref().map_or(1.0, |g| g.round / 100.0);
         match &glass {
             Some(g) if g.ring > 0.0 => {
                 let (a, b) = self.theme_raw(user.id, guild).unwrap_or((t.accent, t.accent));
                 let ring = [a, b].map(|c| c.lerp_to_gamma(Color32::WHITE, 0.4));
-                ui.painter().add(super::glass::outline(av, Rounding::same(av_corner), g.ring, ring));
+                ui.painter().add(super::glass::outline(face, Rounding::same(av_corner * jump), g.ring, ring));
             }
             Some(_) => {}
             None => drop(ui.painter().circle_filled(av.center(), av_size / 2.0 + 6.0, bg)),
         }
         let picture = edit.as_ref().map_or_else(|| user.avatar_animated(160), |e| e.avatar.to_string());
-        super::paint_avatar_round(ui, av, av_corner, Some(super::anim(&picture)), user.display_name());
+        super::paint_avatar_round(ui, face, av_corner * jump, Some(super::anim(&picture)), user.display_name());
         // Like Discord: in a small card the avatar opens the full profile;
         // in the full profile it shows the picture.
         let av_resp = ui.interact(av, egui::Id::new(("avatar_zoom", user.id.0, expandable, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1534,7 +1542,7 @@ impl RustCord {
         }
         // Profiles always play the decoration, like Discord's.
         if let Some(deco) = super::decoration_uri(&user, true) {
-            egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
+            egui::Image::new(deco).paint_at(ui, face.expand(face.width() * 0.1));
         }
         let dot = av_size * 0.1;
         paint_status_dot(ui, av.right_bottom() - vec2(av_size * 0.15, av_size * 0.15), dot, self.store.dot_status(user.id), bg);
@@ -3278,7 +3286,9 @@ impl RustCord {
         let there = |row: AccountRow| match row {
             AccountRow::Edit => card.shows(CardPart::Edit),
             AccountRow::Look => super::glass::active() && card.shows(CardPart::Look),
-            AccountRow::Presence => card.shows(CardPart::Presence),
+            // (With LiquidGlass all of them are there at once, above.)
+            AccountRow::Presence => !super::glass::active() && card.shows(CardPart::Presence),
+            AccountRow::Set(_) => false,
             // Discord's "Badges" row: the "Your badges" window.
             AccountRow::Badges => badges && card.shows(CardPart::Badges),
             // (Its place is kept while the balance loads: the rows below would jump.)
@@ -3294,6 +3304,7 @@ impl RustCord {
             AccountRow::Orbs => (icon::ORBS, orbs.flatten().map(|n| crate::i18n::trf("{n} Orbs", &[("n", &super::popups::group_digits(n))])).unwrap_or_default(), orbs.flatten().is_some()),
             AccountRow::Switch => (icon::USER_CIRCLE_FILLED, crate::i18n::tr("Switch Accounts").to_owned(), true),
             AccountRow::CopyId => (icon::ID, crate::i18n::tr("Copy User ID").to_owned(), false),
+            AccountRow::Set(_) => Default::default(),
         };
         let sign = |ui: &Ui, at: Pos2, glyph: &str, side: f32| {
             if glyph.is_empty() {
@@ -3310,6 +3321,9 @@ impl RustCord {
             // (With every row hidden the card still has its foot.)
             ui.set_width(card.width - 32.0);
             ui.spacing_mut().item_spacing.y = 12.0;
+            if super::glass::active() && card.shows(CardPart::Presence) {
+                self.status_strip(ui, card.width - 32.0, status, &mut seen);
+            }
             for group in all {
                 let rows: Vec<AccountRow> = group.iter().copied().filter(|r| there(*r)).collect();
                 if rows.is_empty() {
@@ -3326,7 +3340,7 @@ impl RustCord {
                         for (i, row) in rows.into_iter().enumerate() {
                             let (glyph, label, _) = of(row);
                             let r = Rect::from_min_size(line.min + vec2(one * i as f32, 0.0), vec2(one, 36.0));
-                            let resp = ui.interact(r, ui.id().with(("account_icon", row as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let resp = ui.interact(r, ui.id().with(("account_icon", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                             if resp.hovered() {
                                 ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(one.min(44.0), 36.0)), 8.0, overlay(0.16));
                             }
@@ -3367,6 +3381,47 @@ impl RustCord {
         seen
     }
 
+    /// All your statuses side by side, and Quiet Mode: the one you have glows.
+    fn status_strip(&self, ui: &mut Ui, w: f32, status: &str, seen: &mut Vec<RowSeen>) {
+        let t = &self.theme;
+        let (all, _) = ui.allocate_exact_size(vec2(w, 62.0), Sense::hover());
+        ui.painter().rect_filled(all, 12.0, overlay(0.12));
+        let line = Rect::from_min_size(all.min + vec2(6.0, 5.0), vec2(w - 12.0, 34.0));
+        let one = line.width() / 5.0;
+        let now = STATUSES.iter().position(|s| *s == status).unwrap_or(0);
+        let color = super::status_color(if status == "invisible" { "offline" } else { status });
+        // The pane under it slides to the next one picked.
+        let x = ui.ctx().animate_value_with_time(ui.id().with("status_at"), now as f32, 0.22);
+        let pane = Rect::from_min_size(line.min + vec2(one * x + 2.0, 0.0), vec2(one - 4.0, line.height()));
+        ui.painter().rect(pane, 10.0, color.gamma_multiply(0.22), Stroke::new(1.0_f32, color.gamma_multiply(0.7)));
+        let quiet = self.prefs.quiet.now();
+        let mut says = status_label(status);
+        for i in 0..5_u8 {
+            let r = Rect::from_min_size(line.min + vec2(one * f32::from(i), 0.0), vec2(one, line.height()));
+            let resp = ui.interact(r, ui.id().with(("status_set", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let over = ui.ctx().animate_bool_with_time(resp.id.with("over"), resp.hovered(), 0.12);
+            let label = STATUSES.get(usize::from(i)).map_or("Quiet Mode", |s| status_label(s));
+            super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr(label));
+            if resp.hovered() {
+                says = label;
+            }
+            match STATUSES.get(usize::from(i)) {
+                Some(s) => {
+                    if usize::from(i) == now && super::may_animate() {
+                        // (It breathes.)
+                        let turn = (ui.input(|i| i.time) as f32 * 0.6).fract();
+                        ui.painter().circle_stroke(r.center(), 7.0 + 8.0 * turn, Stroke::new(1.5_f32, color.gamma_multiply(0.7 * (1.0 - turn))));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                    }
+                    paint_status_dot(ui, r.center(), 7.0 + 1.5 * over, if *s == "invisible" { "offline" } else { s }, Color32::from_rgb(28, 28, 34));
+                }
+                None => super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(16.0 + 2.0 * over)), icon::BELL_SLASH, if quiet { t.accent } else { t.interactive_normal }),
+            }
+            seen.push(RowSeen { row: AccountRow::Set(i), at: r.right_top(), hovered: resp.hovered(), clicked: resp.clicked() });
+        }
+        ui.painter().text(pos2(all.center().x, all.bottom() - 12.0), Align2::CENTER_CENTER, crate::i18n::tr(says), crate::style::medium(11.5), t.header_secondary);
+    }
+
     /// Your account card to look at while its shape is made: nothing on it does anything.
     pub(super) fn account_card_shown(&mut self, ui: &mut Ui, width: f32) {
         let Some(me) = self.store.me.clone() else { return };
@@ -3404,6 +3459,7 @@ impl RustCord {
         let mut set_status: Option<String> = None;
         let quiet = self.prefs.quiet.now();
         let mut toggle_quiet = false;
+        let mut strip_status = None;
         let mut copy_id = false;
         let mut switch_pick = None;
         let accounts = super::switch_accounts::listed_accounts(self);
@@ -3418,7 +3474,8 @@ impl RustCord {
             .sized_off_screen(ctx)
             .show(ctx, |ui| {
                 // (Discord's opens above its anchor: it comes down into place.)
-                motion::tag(ui, Motion::Slide(vec2(0.0, -10.0)), 0);
+                // (LiquidGlass's rises out of your picture.)
+                motion::tag(ui, if super::glass::active() { Motion::Rise } else { Motion::Slide(vec2(0.0, -10.0)) }, 0);
                 let behind = ui.painter().add(egui::Shape::Noop);
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let inset = self.popout_inset(me.id, None);
@@ -3449,7 +3506,11 @@ impl RustCord {
                                 AccountRow::Look => out.glass |= r.clicked,
                                 AccountRow::Badges => open_badges |= r.clicked,
                                 AccountRow::CopyId => copy_id |= r.clicked,
-                                AccountRow::Presence | AccountRow::Orbs | AccountRow::Switch => {}
+                                AccountRow::Set(i) if r.clicked => match STATUSES.get(usize::from(i)) {
+                                    Some(s) => strip_status = Some(*s),
+                                    None => toggle_quiet = true,
+                                },
+                                AccountRow::Presence | AccountRow::Orbs | AccountRow::Switch | AccountRow::Set(_) => {}
                             }
                         }
                     });
@@ -3587,6 +3648,10 @@ impl RustCord {
             }
         }
         let custom_now = self.store.my_custom.clone();
+        // (The card stays: the pane is seen sliding there.)
+        if let Some(s) = strip_status.filter(|s| *s != current) {
+            self.set_status(s, custom_now.clone());
+        }
         // Clicks inside the menu or its flyout don't close it.
         let clicked_outside = ctx.input(|i| {
             i.pointer.any_click()

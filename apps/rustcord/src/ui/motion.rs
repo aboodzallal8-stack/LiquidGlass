@@ -83,6 +83,8 @@ impl Spring {
     /// Phoenix's `press_look` on its buttons (clamped there: it stops at its
     /// target instead of passing it).
     pub const PRESS: Self = Self::new(300.0, 27.0);
+    /// Something that jumps up into its place.
+    pub const JUMP: Self = Self::new(230.0, 19.0);
 
     /// Natural frequency (radians per second) and damping ratio.
     fn canonical(self) -> (f32, f32) {
@@ -168,6 +170,9 @@ pub enum Motion {
     Slide(Vec2),
     /// Discord's modal: fades in growing from 90 %, on springs.
     Modal,
+    /// LiquidGlass's account card: grows up out of its bottom left, where your
+    /// picture is, a little too far and back; and into it again.
+    Rise,
     /// Always on screen (a floating panel, a drag ghost): left alone.
     Still,
 }
@@ -190,17 +195,20 @@ struct Spec {
     slide: Vec2,
     fade_in: bool,
     shrink_out: bool,
+    /// What stays where it is while it grows, across and down it.
+    pivot: Vec2,
 }
 
 impl Spec {
     /// `dimmed`: a backdrop (a layer covering the window) is up this frame.
     fn of(motion: Motion, order: Order, rect: Rect, screen: Rect, dimmed: bool) -> Self {
-        let plain = Self { run: Run::Timed { secs_in: 0.14, secs_out: 0.1, quad: false }, scale: 0.96, slide: Vec2::ZERO, fade_in: true, shrink_out: false };
+        let plain = Self { run: Run::Timed { secs_in: 0.14, secs_out: 0.1, quad: false }, scale: 0.96, slide: Vec2::ZERO, fade_in: true, shrink_out: false, pivot: Vec2::splat(0.5) };
         let springs = Run::Springs { open: Spring::MODAL_OPEN, close: Spring::MODAL_CLOSE };
         let modal = Self { run: springs, scale: 0.9, shrink_out: true, ..plain };
         match motion {
             Motion::Slide(slide) => Self { run: Run::Timed { secs_in: 0.2, secs_out: 0.1, quad: false }, scale: 1.0, slide, fade_in: false, ..plain },
             Motion::Modal => modal,
+            Motion::Rise => Self { run: Run::Springs { open: Spring::JUMP, close: Spring::MODAL_CLOSE }, scale: 0.3, slide: egui::vec2(0.0, 40.0), pivot: egui::vec2(0.1, 1.0), ..modal },
             // A backdrop (or a page as big as the window): no growing, and it
             // fades along with the modal on it.
             _ if covers(rect, screen) => Self { run: springs, scale: 1.0, ..plain },
@@ -239,7 +247,8 @@ impl Spec {
         let scale = if arriving || self.shrink_out { self.scale + (1.0 - self.scale) * e } else { 1.0 };
         let slide = if arriving { self.slide * (1.0 - e) } else { Vec2::ZERO };
         let alpha = if arriving && !self.fade_in { 1.0 } else { e.clamp(0.0, 1.0) };
-        (TSTransform::new(rect.center().to_vec2() * (1.0 - scale) + slide, scale), alpha)
+        let pivot = rect.min.to_vec2() + rect.size() * self.pivot;
+        (TSTransform::new(pivot * (1.0 - scale) + slide, scale), alpha)
     }
 }
 
@@ -529,6 +538,18 @@ mod tests {
         assert_eq!((t.translation, t.scaling, alpha), (egui::vec2(10.0, 0.0), 1.0, 1.0));
         let (t, _) = spec.at(1.0, rect, true);
         assert_eq!(t, TSTransform::IDENTITY);
+    }
+
+    #[test]
+    fn the_account_card_rises_out_of_its_corner() {
+        let rect = Rect::from_min_size(egui::pos2(8.0, 100.0), egui::vec2(300.0, 500.0));
+        let spec = Spec::of(Motion::Rise, Order::Foreground, rect, Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0)), false);
+        let foot = egui::pos2(38.0, 600.0);
+        let (from, alpha) = spec.at(0.0, rect, true);
+        assert_eq!((from.scaling, alpha), (0.3, 0.0));
+        assert!((from * foot - (foot + egui::vec2(0.0, 40.0))).length() < 0.001, "from under its place");
+        assert_eq!(spec.at(1.0, rect, true).0, TSTransform::IDENTITY);
+        assert!((spec.at(0.0, rect, false).0 * foot - foot).length() < 0.001, "and back into the picture");
     }
 
     #[test]

@@ -1003,7 +1003,7 @@ impl BytesLoader for NetImages {
             }
             let sent = std::time::Instant::now();
             let result = async {
-                let mut resp = client.get(&url).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
+                let mut resp = client.get(crate::ui::glass::net::at(&url)).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
                 let mime = resp
                     .headers()
                     .get(reqwest::header::CONTENT_TYPE)

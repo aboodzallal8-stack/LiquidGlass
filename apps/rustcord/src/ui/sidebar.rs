@@ -3611,6 +3611,14 @@ impl RustCord {
             ui.painter().rect_filled(area, 4.0, if plated { plate_hover.unwrap_or(t.bg_hover) } else { t.bg_hover });
         }
         let av = Rect::from_min_size(pos2(area.left() + 4.0, cy - 16.0), vec2(32.0, 32.0));
+        // (With LiquidGlass it lifts under the pointer, and shines while its card is up.)
+        let glass = super::glass::active();
+        let lift = |ui: &Ui, id: &str, on: bool| if glass { ui.ctx().animate_bool_with_time_and_easing(ui.id().with(id), on, 0.18, super::motion::ease_out) } else { 0.0 };
+        let (up, open) = (lift(ui, "panel_lift", resp.hovered()), lift(ui, "panel_shine", self.account_menu.is_some()));
+        let av = av.translate(vec2(0.0, -2.0 * up)).expand(1.5 * up);
+        for i in 1..=3 {
+            ui.painter().circle_stroke(av.center(), av.width() / 2.0 + i as f32 * 1.3, Stroke::new(1.6_f32, t.accent.gamma_multiply((open * 0.9).max(up * 0.35) / i as f32)));
+        }
         let avatar = me.as_ref().map(|m| super::avatar_uri(m, 64, resp.hovered())).or(avatar.clone());
         paint_avatar(ui, av, avatar, &name);
         if let Some(deco) = me.as_ref().and_then(|m| super::decoration_uri(m, resp.hovered())) {

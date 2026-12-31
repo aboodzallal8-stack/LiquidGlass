@@ -735,6 +735,24 @@ impl Default for Card {
     }
 }
 
+/// How a clock shows the time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClockFace {
+    #[default]
+    Hands,
+    Digits,
+    Flip,
+    Ring,
+}
+
+/// One of the clocks on the bio: its face, and the city it is of (empty: here).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockLook {
+    pub face: ClockFace,
+    pub place: String,
+}
+
 /// What moves over the bio's background.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BioEffect {
@@ -779,6 +797,9 @@ pub struct Bio {
     /// What the card shows of itself: your Discord, and your time.
     pub discord: bool,
     pub clock: bool,
+    pub clocks: Vec<ClockLook>,
+    pub clock_24: bool,
+    pub clock_date: bool,
     pub layout: BioLayout,
     pub effect: BioEffect,
     /// The name's font and effect, by Discord's numbers for them.
@@ -807,6 +828,7 @@ impl Bio {
     pub const MIDDLE: [f32; 3] = [50.0, 50.0, 100.0];
     pub const ROUND: f32 = 40.0;
     pub const NEAR: f32 = 400.0;
+    pub const CLOCKS: usize = 4;
     /// With every amount within its limits (a look can be edited by hand).
     fn checked(mut self) -> Self {
         let within = |v: &mut f32, least: f32, most: f32, or: f32| *v = if v.is_finite() { v.clamp(least, most) } else { or };
@@ -819,6 +841,7 @@ impl Bio {
             within(&mut at[2], 100.0, Self::NEAR, 100.0);
         }
         self.card = self.card.checked();
+        self.clocks.truncate(Self::CLOCKS);
         self
     }
     pub fn shows(&self, s: Section) -> bool {
@@ -849,6 +872,9 @@ impl Default for Bio {
             place: String::new(),
             discord: true,
             clock: true,
+            clocks: vec![ClockLook::default()],
+            clock_24: false,
+            clock_date: true,
             layout: BioLayout::Side,
             effect: BioEffect::None,
             font: 11,

@@ -82,7 +82,7 @@ pub struct Song {
 pub const LOCAL: &str = "file://";
 
 /// `url`, or where a test has the same instead.
-fn at(url: &str) -> String {
+pub(crate) fn at(url: &str) -> String {
     match crate::diagnostics::dev_var("RUSTCORD_DEV_GLASS_NET") {
         Ok(base) => format!("{base}/{}", url.trim_start_matches("https://")),
         Err(_) => url.to_owned(),
@@ -252,7 +252,15 @@ async fn song_behind(client: &reqwest::Client, link: &str) -> Result<Vec<Song>, 
     };
     let like = plain_title(&song.title);
     let more = if like.is_empty() { Vec::new() } else { apple(client, "search", &[("term", &like), ("media", "music"), ("entity", "song"), ("limit", "8")]).await.unwrap_or_default() };
-    Ok(std::iter::once(song).chain(more).collect())
+    // (The same song of Apple's goes first: it plays here, with its own cover.)
+    let named = song.title.to_lowercase();
+    let same = more.iter().position(|s| !s.preview.is_empty() && !s.title.is_empty() && named.contains(&s.title.to_lowercase()));
+    let mut found = Vec::new();
+    let mut more = more;
+    found.extend(same.map(|i| more.remove(i)));
+    found.push(song);
+    found.extend(more);
+    Ok(found)
 }
 
 /// A video's title without what isn't the song's: "(Official Video)", "[4K]", "| Lyrics".

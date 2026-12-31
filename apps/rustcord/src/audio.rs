@@ -8,6 +8,7 @@ use rodio::source::SeekError;
 use rodio::{ChannelCount, Decoder, Player as Sink, SampleRate, Source};
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -148,9 +149,76 @@ pub fn waveform_bars(waveform: &str, bars: usize) -> Vec<f32> {
         .collect()
 }
 
+/// How loud the low, middle and high notes of a track are right now (`f32` bits).
+type Levels = Arc<[AtomicU32; 3]>;
+
+/// A track, listened to as it passes through.
+struct Heard<S> {
+    source: S,
+    levels: Levels,
+    /// The frame being gathered, and how many of its channels are in.
+    frame: (f32, u16),
+    /// Its low notes, and those with its middle ones.
+    under: [f32; 2],
+    sum: [f32; 3],
+    count: u32,
+}
+
+/// Frames between two readings: about 20 ms.
+const HEARD_FRAMES: u32 = 1024;
+
+impl<S: Source> Iterator for Heard<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let sample = self.source.next()?;
+        self.frame = (self.frame.0 + sample, self.frame.1 + 1);
+        let channels = self.source.channels().get();
+        if self.frame.1 >= channels {
+            let v = self.frame.0 / f32::from(channels);
+            self.frame = (0.0, 0);
+            let rate = self.source.sample_rate().get() as f32;
+            for (under, hz) in self.under.iter_mut().zip([180.0, 2200.0]) {
+                *under += (std::f32::consts::TAU * hz / rate).min(1.0) * (v - *under);
+            }
+            let [low, middle] = self.under;
+            for (sum, band) in self.sum.iter_mut().zip([low, middle - low, v - middle]) {
+                *sum += band * band;
+            }
+            self.count += 1;
+            if self.count == HEARD_FRAMES {
+                for (level, sum) in self.levels.iter().zip(self.sum) {
+                    level.store((sum / HEARD_FRAMES as f32).sqrt().to_bits(), Relaxed);
+                }
+                (self.sum, self.count) = ([0.0; 3], 0);
+            }
+        }
+        Some(sample)
+    }
+}
+
+impl<S: Source> Source for Heard<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.source.current_span_len()
+    }
+    fn channels(&self) -> ChannelCount {
+        self.source.channels()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        self.source.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.source.try_seek(pos)
+    }
+}
+
 pub struct Playing {
     pub url: String,
     sink: Sink,
+    levels: Levels,
     position: Arc<Mutex<Position>>,
     pub duration: Option<Duration>,
 }
@@ -437,6 +505,12 @@ impl AudioPlayer {
         }
     }
 
+    /// How loud the low, middle and high notes of `url` are, while it plays.
+    pub fn levels(&self, url: &str) -> [f32; 3] {
+        let playing = self.current.as_ref().filter(|p| p.url == url && !p.sink.empty() && !p.sink.is_paused());
+        playing.map_or([0.0; 3], |p| [0, 1, 2].map(|i| f32::from_bits(p.levels[i].load(Relaxed))))
+    }
+
     pub fn is_playing(&self) -> bool {
         self.current.as_ref().is_some_and(|p| !p.sink.empty() && !p.sink.is_paused())
     }
@@ -458,6 +532,8 @@ impl AudioPlayer {
         let seek = self.parked.take().filter(|(u, _, _)| u == url).map(|(_, at, _)| at);
         let position = Arc::new(Mutex::new(Position { at: Duration::ZERO, seek }));
         let read = position.clone();
+        let levels = Levels::default();
+        let source = Heard { source, levels: levels.clone(), frame: (0.0, 0), under: [0.0; 2], sum: [0.0; 3], count: 0 };
         sink.append(source.track_position().periodic_access(Duration::from_millis(5), move |source| {
             let seek = read.lock().unwrap_or_else(|e| e.into_inner()).seek.take();
             if let Some(at) = seek {
@@ -470,6 +546,7 @@ impl AudioPlayer {
         self.current = Some(Playing {
             url: url.to_string(),
             sink,
+            levels,
             position,
             duration,
         });
@@ -849,6 +926,24 @@ pub fn fmt_time(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_is_heard_by_its_low_and_high_notes() {
+        let heard = |hz: f32| {
+            let levels = Levels::default();
+            let rate = SampleRate::new(48_000).unwrap();
+            let tone: Vec<f32> = (0..48_000).flat_map(|i| [(i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.5; 2]).collect();
+            let source = rodio::buffer::SamplesBuffer::new(ChannelCount::new(2).unwrap(), rate, tone.clone());
+            let heard = Heard { source, levels: levels.clone(), frame: (0.0, 0), under: [0.0; 2], sum: [0.0; 3], count: 0 };
+            assert_eq!(heard.collect::<Vec<_>>(), tone, "it passes through as it is");
+            [0, 1, 2].map(|i| f32::from_bits(levels[i].load(Relaxed)))
+        };
+        let [low, middle, high] = heard(60.0);
+        assert!(low > 0.25 && low > 2.0 * middle && low > 10.0 * high, "{low} {middle} {high}");
+        let [low, middle, high] = heard(9000.0);
+        assert!(high > 0.25 && high > middle && middle > low, "{low} {middle} {high}");
+        assert_eq!(heard(0.0), [0.0; 3]);
+    }
 
     #[test]
     fn soundboard_mute_stops_only_the_selected_users_effects() {

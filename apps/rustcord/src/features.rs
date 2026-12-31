@@ -2163,6 +2163,7 @@ impl RustCord {
             return;
         }
         self.profile = None;
+        crate::ui::motion::start(&self.ctx, egui::Id::new("account_rise"));
         self.account_menu = Some(AccountMenu { pos: anchor, opened_frame: self.frame(), status_open: false, switch_open: false, orbs_open: false });
         if let Some(me) = self.store.me.clone() {
             if !self.profiles.contains_key(&(me.id, None)) {
