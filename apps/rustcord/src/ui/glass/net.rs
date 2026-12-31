@@ -40,6 +40,8 @@ pub enum Job {
     Model,
     /// All pictures in a folder of this computer.
     Folder(std::path::PathBuf),
+    /// What a widget of yours says, given to Discord with its application's key.
+    Board { app: String, user: u64, key: String, data: Value },
     /// LiquidGlass's own updates (see `updates.rs`).
     Update(super::updates::Step),
 }
@@ -65,6 +67,7 @@ pub enum Answer {
     Model(Result<f32, String>),
     /// Some more of a folder's pictures, and how many it has in all.
     Folder { of: std::path::PathBuf, all: usize, more: Vec<(String, Gist)>, done: bool },
+    Board(Result<(), String>),
     Update(super::updates::News),
 }
 
@@ -121,6 +124,31 @@ pub(super) async fn read(sent: reqwest::RequestBuilder, most: usize, so_far: imp
         so_far(body.len());
     }
     Ok(body)
+}
+
+/// Discord's Application Identity Profile API: what a widget shows of `user`.
+async fn board(client: &reqwest::Client, app: &str, user: u64, key: &str, data: &Value) -> Result<(), String> {
+    let answer = client
+        .patch(at(&format!("https://discord.com/api/v10/applications/{app}/users/{user}/identities/0/profile")))
+        .header(reqwest::header::USER_AGENT, "DiscordBot (https://github.com/aboodzallal8-stack/LiquidGlass, 1)")
+        .header(reqwest::header::AUTHORIZATION, format!("Bot {key}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(data.to_string())
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(failed)?;
+    let status = answer.status().as_u16();
+    if answer.status().is_success() {
+        return Ok(());
+    }
+    let said: Value = answer.bytes().await.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    Err(match status {
+        401 => "the bot token isn't right".into(),
+        403 => "the application isn't allowed yet: do step 4, and check that the widget is published".into(),
+        429 => "too many searches just now: try again in a few minutes".into(),
+        _ => said["message"].as_str().map_or_else(|| format!("it answered with error {status}"), str::to_owned),
+    })
 }
 
 async fn ask(client: &reqwest::Client, url: &str, body: Body) -> Result<Value, String> {
@@ -364,6 +392,7 @@ pub fn spawn(client: reqwest::Client, job: Job, em: Emitter) {
             Job::Link(url) => Answer::Whole { result: linked(&client, &url).await, url },
             Job::Real(url) => Answer::Real { result: real(&client, &url).await, url },
             Job::Songs(query) => Answer::Songs { result: songs(&client, &query).await, query },
+            Job::Board { app, user, key, data } => Answer::Board(board(&client, &app, user, &key, &data).await),
             Job::Update(step) => return super::updates::run(&client, step, &em).await,
         };
         em.emit(Event::Glass(Box::new(answer)));

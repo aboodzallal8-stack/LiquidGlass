@@ -17,7 +17,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 /// Vencord's MusicRichPresence Discord application (its uploaded pictures
 /// and the name Discord shows for the activity).
-const APP_ID: &str = "1108588077900898414";
+pub const APP_ID: &str = "1108588077900898414";
 const LASTFM_PLACEHOLDER_IMAGE_HASH: &str = "2a96cbd8b46e442fc41c2b86b821562f";
 const POLL_EVERY: Duration = Duration::from_secs(16);
 const ERROR_BACKOFF_START: Duration = Duration::from_secs(30);

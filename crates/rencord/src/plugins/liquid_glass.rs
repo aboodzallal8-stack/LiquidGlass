@@ -673,6 +673,36 @@ pub enum BioLayout {
     Side,
     /// The picture over the card's edge, all in the middle.
     Middle,
+    /// No card at all: a large name on the background, the picture at the right.
+    Open,
+}
+
+/// A widget of your own on your profile's Board: an application of yours at
+/// Discord, whose data is this.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Board {
+    /// The application's number.
+    pub app: String,
+    pub head: String,
+    pub title: String,
+    pub sub: String,
+    pub text: String,
+    pub picture: String,
+    pub items: Vec<BoardItem>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardItem {
+    pub title: String,
+    pub text: String,
+    pub icon: String,
+}
+
+impl Board {
+    /// As many as Discord's grid has.
+    pub const ITEMS: usize = 6;
 }
 
 /// What your small Discord cards (the account card and the popout) can do without.
@@ -831,6 +861,9 @@ pub struct Bio {
     pub clock_date: bool,
     /// What stands beside the clocks.
     pub bits: Vec<Bit>,
+    /// Servers you are in, to be shown.
+    pub servers: Vec<u64>,
+    pub boards: Vec<Board>,
     pub layout: BioLayout,
     pub effect: BioEffect,
     /// The name's font and effect, by Discord's numbers for them.
@@ -861,6 +894,8 @@ impl Bio {
     pub const NEAR: f32 = 400.0;
     pub const CLOCKS: usize = 4;
     pub const BITS: usize = 8;
+    pub const SERVERS: usize = 5;
+    pub const BOARDS: usize = 4;
     /// With every amount within its limits (a look can be edited by hand).
     fn checked(mut self) -> Self {
         let within = |v: &mut f32, least: f32, most: f32, or: f32| *v = if v.is_finite() { v.clamp(least, most) } else { or };
@@ -875,6 +910,9 @@ impl Bio {
         self.card = self.card.checked();
         self.clocks.truncate(Self::CLOCKS);
         self.bits.truncate(Self::BITS);
+        self.servers.truncate(Self::SERVERS);
+        self.boards.truncate(Self::BOARDS);
+        self.boards.iter_mut().for_each(|b| b.items.truncate(Board::ITEMS));
         for bit in &mut self.bits {
             within(&mut bit.points, 0.0, 100.0, 0.0);
         }
@@ -912,6 +950,8 @@ impl Default for Bio {
             clock_24: false,
             clock_date: true,
             bits: Vec::new(),
+            servers: Vec::new(),
+            boards: Vec::new(),
             layout: BioLayout::Side,
             effect: BioEffect::None,
             font: 11,

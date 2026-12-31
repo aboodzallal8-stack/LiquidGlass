@@ -380,11 +380,41 @@ pub fn colours_button(ui: &mut Ui, rect: Rect, tip: &str) -> bool {
 
 /// How far the next Nitro badge is: its picture, the time left and a bar.
 pub fn countdown(ui: &mut Ui, t: &Theme, next: &NextBadge, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
+    // Every badge of Nitro in its colour, as Discord lines them up: those you
+    // had, yours alight, and those to come.
+    const METALS: [(&str, [u8; 3]); 9] = [("Nitro", [206, 212, 230]), ("Nitro Bronze", [208, 106, 48]), ("Nitro Silver", [168, 178, 184]), ("Nitro Gold", [246, 166, 32]), ("Nitro Platinum", [72, 148, 246]), ("Nitro Diamond", [150, 92, 250]), ("Nitro Emerald", [92, 230, 62]), ("Nitro Ruby", [244, 48, 98]), ("Nitro Opal", [255, 120, 214])];
+    let room = ui.available_width() - 20.0;
+    let (in_row, side) = if room >= 296.0 { (9, ((room - 48.0) / 9.0).min(34.0)) } else { (6, 32.0) };
+    let rows = 9_usize.div_ceil(in_row) as f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 80.0 + rows * (side + 6.0)), Sense::hover());
     ui.painter().rect_filled(rect, 10.0, overlay(0.1));
+    for (i, (name, [r, g, b])) in METALS.into_iter().enumerate() {
+        let at = rect.min + vec2(10.0 + (i % in_row) as f32 * (side + 6.0), 32.0 + (i / in_row) as f32 * (side + 6.0));
+        let tile = Rect::from_min_size(at, vec2(side, side));
+        let (now, color) = (i == next.index, Color32::from_rgb(r, g, b));
+        let p = ui.painter();
+        if now {
+            for n in 1..=4 {
+                p.rect_stroke(tile.expand(n as f32 * 1.2), 8.0 + n as f32 * 1.2, Stroke::new(1.3_f32, color.gamma_multiply(0.4 / n as f32)));
+            }
+        }
+        p.add(super::blend(tile, 8.0.into(), [Color32::from_rgb(44, 47, 58), Color32::from_rgb(34, 36, 45)], vec2(0.0, 1.0)));
+        if now {
+            p.rect_stroke(tile, 8.0, Stroke::new(1.4_f32, color));
+        }
+        let there = if i <= next.index { 1.0 } else { 0.4 };
+        let sign = tile.shrink(side * 0.2);
+        // (Opal is of more than one colour.)
+        let halves = if i == 8 { [(0.0, 0.5, Color32::from_rgb(98, 226, 246)), (0.5, 1.0, color)] } else { [(0.0, 1.0, color), (1.0, 1.0, color)] };
+        for (from, to, color) in halves.into_iter().filter(|h| h.1 > h.0) {
+            let part = Rect::from_min_max(pos2(tile.left() + side * from, tile.top()), pos2(tile.left() + side * to, tile.bottom()));
+            crate::ui::paint_icon(&p.with_clip_rect(part.intersect(ui.clip_rect())), sign, icon::NITRO, color.gamma_multiply(there));
+        }
+        ui.interact(tile, ui.id().with(("nitro_tile", i)), Sense::hover()).on_hover_text(name);
+    }
     crate::ui::settings::nav_icon(ui, "nitro", rect.left_top() + vec2(20.0, 17.0), Color32::WHITE);
     ui.painter().text(rect.left_top() + vec2(34.0, 17.0), Align2::LEFT_CENTER, "Nitro", bold_font(13.0), t.header_primary);
-    let inside = Rect::from_min_max(rect.min + vec2(10.0, 32.0), rect.max - vec2(12.0, 8.0));
+    let inside = Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 42.0), rect.max - vec2(12.0, 8.0));
     let text = trf("{left} to {badge}", &[("left", &next.left), ("badge", &next.name)]);
     bar(&mut ui.new_child(UiBuilder::new().max_rect(inside)), t, badges::ALL[next.index].icon, &text, next.progress, color);
 }

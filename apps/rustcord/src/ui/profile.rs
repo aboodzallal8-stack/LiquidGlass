@@ -3545,9 +3545,8 @@ impl RustCord {
             p.add(with_popout_shadow(card, sheet));
             // (Darker where the buttons are, to be read on any picture.)
             let foot = Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 };
-            p.add(super::glass::blend(panel, foot, [Color32::from_black_alpha(40), Color32::from_black_alpha(140)], vec2(0.0, 1.0)));
+            p.add(super::glass::blend(panel, foot, [Color32::TRANSPARENT, Color32::from_black_alpha(150)], vec2(0.0, 1.0)));
         }
-        p.hline(panel.x_range().shrink(12.0), panel.top(), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 28)));
         let color = self.own_bio(me.id).map_or(self.theme.accent, |b| rgb(u32::from_be_bytes([0, b.accent[0], b.accent[1], b.accent[2]])));
         let bright = color.lerp_to_gamma(Color32::WHITE, 0.5);
         // It runs from side to side while it is pulled, and then breathes.
@@ -4166,7 +4165,8 @@ impl RustCord {
             };
             // Discord's tabs: Board (their game widgets) when they have any,
             // Activity, then the mutuals for other people.
-            let has_board = profile.as_ref().is_some_and(|p| p.widgets.iter().any(|w| !w.data.games.is_empty()));
+            let boards = self.own_bio(user.id).filter(|b| !b.boards.is_empty());
+            let has_board = boards.is_some() || profile.as_ref().is_some_and(|p| p.widgets.iter().any(|w| !w.data.games.is_empty()));
             let mut labels: Vec<(u8, String)> = Vec::new();
             if has_board {
                 labels.push((TAB_BOARD, crate::i18n::tr("Board").to_string()));
@@ -4217,6 +4217,9 @@ impl RustCord {
                 ui.set_width(right.width());
                 match tab {
                     TAB_BOARD => {
+                        if let Some(b) = &boards {
+                            super::glass::bio::boards_ui(ui, b);
+                        }
                         if let Some(p) = &profile {
                             self.board_ui(ui, &ct, p);
                         } else {

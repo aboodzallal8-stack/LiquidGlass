@@ -1060,6 +1060,7 @@ impl RustCord {
             // (Asked for by the Profile Builder.)
             Answer::Asked { tag, result } if tag.starts_with(super::bio::TAG) => return self.glass.bio.pictures(&tag, result),
             Answer::Songs { query, result } => return self.glass.bio.songs_found(&query, result),
+            Answer::Board(result) => return self.board_sent(result),
             Answer::Real { url, result } => {
                 if self.glass.bio.looked(&url, result, &mut self.glass.look.bio) {
                     self.glass.touched();
@@ -1132,7 +1133,7 @@ impl RustCord {
                 self.studio_use();
             }
             Answer::Update(news) => self.update_news(news),
-            Answer::Real { .. } | Answer::Songs { .. } => {}
+            Answer::Real { .. } | Answer::Songs { .. } | Answer::Board(_) => {}
         }
         self.studio_send(jobs);
         ctx.request_repaint();
@@ -1471,20 +1472,34 @@ impl RustCord {
     }
 }
 
+/// Whether a file's name is one that any picture can have.
+fn unnamed(file: &str) -> bool {
+    let name = file.rsplit_once('.').map_or(file, |n| n.0);
+    matches!(name, "image" | "unknown" | "IMG" | "image0" | "image1" | "images" | "SPOILER_image" | "download")
+}
+
 /// Profiles sent in a channel. What one person sends in a row belongs
 /// together: a square picture and a wide one are an avatar with its banner,
 /// several square ones match each other.
 fn sent_sets(messages: &[Value], credit: &str) -> Vec<Set> {
-    let mut posts: Vec<(&str, Vec<super::bio::Found>)> = Vec::new();
+    // (A picture sent again and again is a line between posts, whatever its
+    // shape: servers of pictures put the same lace or stars after each.)
+    let same = |p: &super::bio::Found| (p.full.split('?').next().and_then(|u| u.rsplit('/').next()).unwrap_or_default().to_owned(), p.size);
+    let mut often: HashMap<_, usize> = HashMap::new();
+    let all: Vec<_> = messages.iter().map(|m| super::bio::pictures_of(m).into_iter().filter(|p| !p.full.contains(".mp4") && p.size[0] < p.size[1] * 7 / 2).collect::<Vec<_>>()).collect();
+    all.iter().flatten().filter(|p| !unnamed(&same(p).0)).for_each(|p| *often.entry(same(p)).or_default() += 1);
     // (Newest first, as Discord gives them: turned round.)
-    for m in messages.iter().rev() {
+    let mut runs: Vec<(&str, Vec<Vec<super::bio::Found>>)> = Vec::new();
+    for (m, mut pictures) in messages.iter().zip(all).rev() {
         let by = m["author"]["id"].as_str().unwrap_or_default();
-        let pictures = super::bio::pictures_of(m).into_iter().filter(|p| !p.full.contains(".mp4"));
-        match posts.last_mut().filter(|p| p.0 == by && !by.is_empty()) {
-            Some(p) => p.1.extend(pictures),
-            None => posts.push((by, pictures.collect())),
+        pictures.retain(|p| often.get(&same(p)).is_none_or(|n| *n == 1));
+        match runs.last_mut().filter(|r| r.0 == by && !by.is_empty()) {
+            Some(r) => r.1.push(pictures),
+            None => runs.push((by, vec![pictures])),
         }
     }
+    // Who sends many in a row fills the channel: only what is in one message belongs together then.
+    let posts = runs.into_iter().flat_map(|(by, run)| if run.iter().map(Vec::len).sum::<usize>() > 4 { run.into_iter().map(|p| (by, p)).collect() } else { vec![(by, run.concat())] }).collect::<Vec<_>>();
     let mut sets = Vec::new();
     for (_, pictures) in posts.into_iter().rev() {
         let pic = |f: &super::bio::Found| Pic { thumb: f.thumb.clone(), full: f.full.clone(), page: String::new(), credit: credit.to_owned() };
@@ -1889,6 +1904,13 @@ mod tests {
         let some = |s: &str| Some(s.to_owned());
         assert_eq!(all, [("Picture and banner", some("face.png"), some("banner.png")), ("Matching pictures", some("one.png"), None), ("Matching pictures", some("two.png"), None), ("Picture", some("alone.png"), None)]);
         assert!(sets.iter().all(Set::fades));
+
+        // One who fills the channel, with the same lace after each: no lace, and nobody's banner on all.
+        let lace = || sent("lace.png", 1600, 600);
+        let many: Vec<Value> = (0..6).flat_map(|i| [says("5", vec![lace()]), says("5", vec![sent(&format!("p{i}.png"), 500, 500)])]).chain([says("5", vec![sent("a.png", 500, 500), sent("b.png", 1500, 500)]), says("5", vec![sent("strip.png", 2000, 90)])]).collect();
+        let sets = sent_sets(&many, "# pfp");
+        assert_eq!(sets.iter().map(|s| (of(&s.avatar), of(&s.banner))).collect::<Vec<_>>()[..2], [(some("a.png"), some("b.png")), (some("p0.png"), None)]);
+        assert_eq!(sets.len(), 7);
     }
 
     #[test]

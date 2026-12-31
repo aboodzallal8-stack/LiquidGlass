@@ -170,8 +170,8 @@ pub enum Motion {
     Slide(Vec2),
     /// Discord's modal: fades in growing from 90 %, on springs.
     Modal,
-    /// LiquidGlass's account card: comes up from behind what it stands on, and
-    /// goes down behind it again.
+    /// LiquidGlass's account card: an edge is pulled up from what it stands on,
+    /// and what is under it rises after it, more slowly; and back down.
     Rise,
     /// Always on screen (a floating panel, a drag ghost): left alone.
     Still,
@@ -195,7 +195,8 @@ struct Spec {
     slide: Vec2,
     fade_in: bool,
     shrink_out: bool,
-    /// Slides back out the way it came, and is seen only above its foot.
+    /// Slides back out the way it came, and is seen only between its foot and
+    /// the edge on its way (see [`Spec::seen`]).
     behind: bool,
 }
 
@@ -208,7 +209,7 @@ impl Spec {
         match motion {
             Motion::Slide(slide) => Self { run: Run::Timed { secs_in: 0.2, secs_out: 0.1, quad: false }, scale: 1.0, slide, fade_in: false, ..plain },
             Motion::Modal => modal,
-            Motion::Rise => Self { run: Run::Springs { open: Spring::new(170.0, 22.0), close: Spring::new(320.0, 34.0) }, scale: 1.0, slide: egui::vec2(0.0, rect.height()), behind: true, ..plain },
+            Motion::Rise => Self { run: Run::Springs { open: Spring::new(120.0, 18.5), close: Spring::new(210.0, 29.0) }, scale: 1.0, slide: egui::vec2(0.0, (rect.height() * 0.22).min(130.0)), behind: true, ..plain },
             // A backdrop (or a page as big as the window): no growing, and it
             // fades along with the modal on it.
             _ if covers(rect, screen) => Self { run: springs, scale: 1.0, ..plain },
@@ -241,12 +242,17 @@ impl Spec {
         }
     }
 
+    /// What is seen of a layer behind an edge that is `e` of the way up.
+    fn seen(&self, clip: Rect, e: f32, rect: Rect) -> Rect {
+        if self.behind { clip.intersect(Rect::everything_above(rect.bottom())).intersect(Rect::everything_below(rect.bottom() - e.max(0.0) * rect.height())) } else { clip }
+    }
+
     /// The layer `e` of the way in (1 = in place, a little more while a
     /// spring overshoots): its transform and opacity.
     fn at(&self, e: f32, rect: Rect, arriving: bool) -> (TSTransform, f32) {
         let scale = if arriving || self.shrink_out { self.scale + (1.0 - self.scale) * e } else { 1.0 };
         let slide = if arriving || self.behind { self.slide * (1.0 - e) } else { Vec2::ZERO };
-        let alpha = if self.behind || (arriving && !self.fade_in) { 1.0 } else { e.clamp(0.0, 1.0) };
+        let alpha = if self.behind { (e * 1.6).clamp(0.0, 1.0) } else if arriving && !self.fade_in { 1.0 } else { e.clamp(0.0, 1.0) };
         (TSTransform::new(rect.center().to_vec2() * (1.0 - scale) + slide, scale), alpha)
     }
 }
@@ -468,7 +474,7 @@ pub fn end_frame(ctx: &egui::Context) {
                     list.transform(transform);
                     if spec.behind {
                         for i in 0..count {
-                            list.mutate_shape(ShapeIdx(i), |c| c.clip_rect.max.y = c.clip_rect.max.y.min(rect.bottom()));
+                            list.mutate_shape(ShapeIdx(i), |c| c.clip_rect = spec.seen(c.clip_rect, e, rect));
                         }
                     }
                     moving = true;
@@ -501,10 +507,7 @@ pub fn end_frame(ctx: &egui::Context) {
                     let mut shape = c.shape.clone();
                     fade(&mut shape, alpha);
                     shape.transform(transform);
-                    let mut clip = transform.mul_rect(c.clip_rect);
-                    if gh.spec.behind {
-                        clip.max.y = clip.max.y.min(gh.rect.bottom());
-                    }
+                    let clip = gh.spec.seen(transform.mul_rect(c.clip_rect), e, gh.rect);
                     list.add(clip, shape);
                 }
                 moving = true;
@@ -563,10 +566,12 @@ mod tests {
     fn the_account_card_comes_up_from_behind_what_it_stands_on() {
         let rect = Rect::from_min_size(egui::pos2(8.0, 100.0), egui::vec2(300.0, 500.0));
         let spec = Spec::of(Motion::Rise, Order::Foreground, rect, Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0)), false);
+        let all = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        assert!(spec.seen(all, 0.0, rect).height() <= 0.0, "nothing of it shows at first");
+        assert_eq!(spec.seen(all, 0.5, rect).y_range(), egui::Rangef::new(350.0, 600.0));
         for arriving in [true, false] {
-            let (from, alpha) = spec.at(0.0, rect, arriving);
-            assert!((from * rect.min).y == rect.bottom() && alpha == 1.0, "all of it is below its foot, where nothing of it shows, and its top is the edge that is pulled");
-            assert_eq!(spec.at(1.0, rect, arriving).0, TSTransform::IDENTITY);
+            assert!((spec.at(0.0, rect, arriving).0 * rect.min).y > rect.top(), "it rises after the edge");
+            assert_eq!(spec.at(1.0, rect, arriving), (TSTransform::IDENTITY, 1.0));
         }
     }
 
